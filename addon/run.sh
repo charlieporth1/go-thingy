@@ -2,11 +2,10 @@
 set -euo pipefail
 
 export THINGY_NAME="$(bashio::config 'device_name' '')"
-export THINGY_AREA="$(bashio::config 'area' '')"
 export THINGY_SENSORS="$(bashio::config 'sensors' 'all')"
 export THINGY_MIN_INTERVAL="$(bashio::config 'min_interval' '1s')"
 export THINGY_RETAIN_STATE="$(bashio::config 'retain_state' 'true')"
-export HA_DISCOVERY_PREFIX="$(bashio::config 'discovery_prefix' 'homeassistant')"
+export MQTT_TOPIC_PREFIX="$(bashio::config 'topic_prefix' 'homeassistant')"
 
 CUSTOM_BROKER="$(bashio::config 'mqtt_broker' '')"
 CUSTOM_USER="$(bashio::config 'mqtt_user' '')"

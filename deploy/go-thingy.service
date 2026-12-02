@@ -11,10 +11,10 @@ RestartSec=5
 
 # Leave THINGY_NAME empty to auto-discover any nearby Thingy:52
 Environment="THINGY_NAME="
-Environment="THINGY_AREA="
 Environment="MQTT_BROKER=tcp://localhost:1883"
 Environment="MQTT_USER="
 Environment="MQTT_PASS="
+Environment="MQTT_TOPIC_PREFIX=homeassistant"
 Environment="THINGY_SENSORS=all"
 Environment="THINGY_MIN_INTERVAL=1s"
 Environment="THINGY_RETAIN_STATE=true"

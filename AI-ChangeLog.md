@@ -126,3 +126,17 @@ All notable changes made to modernize `go-thingy` for full Nordic Thingy:52 sens
 - **Tests & Documentation (`ha/discovery_test.go`, `README.md`, `addon/config.yaml`)**:
   - Updated unit tests to verify classic `homeassistant/sensor/<device_name>/<entity>/state` topics and assert no `value_template` is emitted.
   - Updated `README.md` and bumped add-on version to `2.3.0`.
+
+## [2.4.0] - 2026-12-02
+
+### Changed
+- **Removed All `/config` Discovery Topics & JSON Payloads (`ha/discovery.go`, `main.go`)**:
+  - Removed all MQTT `/config` discovery publishing so `go-thingy` publishes **only** plain raw sensor values directly to `homeassistant/*` topics:
+    - Sensors: `homeassistant/sensor/<device>/<sensor>` (e.g., `homeassistant/sensor/Office/temperature` -> `23.45`)
+    - Button: `homeassistant/binary_sensor/<device>/button` -> `ON` / `OFF`
+    - Device metadata: `homeassistant/sensor/<device>/model` -> `Thingy:52`, `homeassistant/sensor/<device>/firmware` -> `<version>`, `homeassistant/sensor/<device>/availability` -> `online` / `offline` (with MQTT LWT).
+  - Removed `--discovery-prefix`, `--ha-status-topic`, and `--area` flags that were only used for JSON `/config` payloads.
+- **Tests, Add-on & Documentation (`ha/discovery_test.go`, `addon/`, `docker-compose.yml`, `deploy/go-thingy.service`, `README.md`)**:
+  - Updated unit tests to validate direct `homeassistant/sensor/<device>/<sensor>` and `homeassistant/binary_sensor/<device>/button` topics.
+  - Updated `README.md` with the full raw-value topic table and a ready-to-paste Home Assistant `configuration.yaml` example.
+  - Updated add-on manifest (`2.4.0`), `docker-compose.yml`, and `systemd` service environment variables.

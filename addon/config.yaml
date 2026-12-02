@@ -1,7 +1,7 @@
 name: "Go Thingy:52"
-version: "2.3.0"
+version: "2.4.0"
 slug: "go_thingy"
-description: "Plug-and-play Nordic Thingy:52 BLE sensor bridge for Home Assistant via standard MQTT topics"
+description: "Plug-and-play Nordic Thingy:52 BLE sensor bridge publishing raw values to homeassistant/* MQTT topics"
 url: "https://github.com/matst80/go-thingy"
 arch:
   - amd64
@@ -17,21 +17,19 @@ services:
   - mqtt:want
 options:
   device_name: ""
-  area: ""
   sensors: "all"
   min_interval: "1s"
   retain_state: true
-  discovery_prefix: "homeassistant"
+  topic_prefix: "homeassistant"
   mqtt_broker: ""
   mqtt_user: ""
   mqtt_pass: ""
 schema:
   device_name: str?
-  area: str?
   sensors: str
   min_interval: str
   retain_state: bool
-  discovery_prefix: str
+  topic_prefix: str
   mqtt_broker: str?
   mqtt_user: str?
   mqtt_pass: password?

@@ -56,35 +56,30 @@ func defaultMQTTBroker() string {
 }
 
 var (
-	deviceName      = flag.String("name", envString("THINGY_NAME", ""), "name filter of remote Thingy:52 BLE peripheral (empty = auto-discover any Thingy:52)")
-	suggestedArea   = flag.String("area", envString("THINGY_AREA", ""), "optional Home Assistant area name (e.g. Office, Living Room)")
-	mqttBroker      = flag.String("mqtt", defaultMQTTBroker(), "address of the MQTT broker (or set MQTT_BROKER / MQTT_HOST + MQTT_PORT)")
-	mqttUser        = flag.String("mqtt-user", envString("MQTT_USER", ""), "MQTT username (or set MQTT_USER)")
-	mqttPass        = flag.String("mqtt-pass", envString("MQTT_PASS", ""), "MQTT password (or set MQTT_PASS)")
-	clientID        = flag.String("client-id", envString("MQTT_CLIENT_ID", ""), "MQTT client ID (defaults to go-thingy-<node_id>)")
-	discoveryPrefix = flag.String("discovery-prefix", envString("HA_DISCOVERY_PREFIX", "homeassistant"), "Home Assistant MQTT discovery prefix")
-	topicPrefix     = flag.String("topic-prefix", envString("MQTT_TOPIC_PREFIX", "homeassistant"), "base MQTT topic prefix for state and availability")
-	haStatusTopic   = flag.String("ha-status-topic", envString("HA_STATUS_TOPIC", "homeassistant/status"), "Home Assistant birth/LWT topic for config re-publishing")
-	sensorsFlag     = flag.String("sensors", envString("THINGY_SENSORS", "all"), "comma-separated sensors or groups to enable (all, environment, battery, ui, motion, sound, or individual names; prefix with - to exclude)")
-	minInterval     = flag.Duration("min-interval", envDuration("THINGY_MIN_INTERVAL", time.Second), "minimum publish interval for high-frequency motion and sound sensors")
-	retainState     = flag.Bool("retain-state", envBool("THINGY_RETAIN_STATE", true), "retain MQTT state messages so Home Assistant restores values immediately on restart")
-	connectTimeout  = flag.Duration("connect-timeout", envDuration("THINGY_CONNECT_TIMEOUT", 60*time.Second), "BLE connection timeout per attempt")
-	reconnect       = flag.Bool("reconnect", envBool("THINGY_RECONNECT", true), "automatically reconnect if the BLE connection drops")
-	reconnectDelay  = flag.Duration("reconnect-delay", envDuration("THINGY_RECONNECT_DELAY", 5*time.Second), "delay between BLE reconnect attempts")
+	deviceName     = flag.String("name", envString("THINGY_NAME", ""), "name filter of remote Thingy:52 BLE peripheral (empty = auto-discover any Thingy:52)")
+	mqttBroker     = flag.String("mqtt", defaultMQTTBroker(), "address of the MQTT broker (or set MQTT_BROKER / MQTT_HOST + MQTT_PORT)")
+	mqttUser       = flag.String("mqtt-user", envString("MQTT_USER", ""), "MQTT username (or set MQTT_USER)")
+	mqttPass       = flag.String("mqtt-pass", envString("MQTT_PASS", ""), "MQTT password (or set MQTT_PASS)")
+	clientID       = flag.String("client-id", envString("MQTT_CLIENT_ID", ""), "MQTT client ID (defaults to go-thingy-<node_id>)")
+	topicPrefix    = flag.String("topic-prefix", envString("MQTT_TOPIC_PREFIX", "homeassistant"), "base MQTT topic prefix (default: homeassistant)")
+	sensorsFlag    = flag.String("sensors", envString("THINGY_SENSORS", "all"), "comma-separated sensors or groups to enable (all, environment, battery, ui, motion, sound, or individual names; prefix with - to exclude)")
+	minInterval    = flag.Duration("min-interval", envDuration("THINGY_MIN_INTERVAL", time.Second), "minimum publish interval for high-frequency motion and sound sensors")
+	retainState    = flag.Bool("retain-state", envBool("THINGY_RETAIN_STATE", true), "retain MQTT sensor values on the broker")
+	connectTimeout = flag.Duration("connect-timeout", envDuration("THINGY_CONNECT_TIMEOUT", 60*time.Second), "BLE connection timeout per attempt")
+	reconnect      = flag.Bool("reconnect", envBool("THINGY_RECONNECT", true), "automatically reconnect if the BLE connection drops")
+	reconnectDelay = flag.Duration("reconnect-delay", envDuration("THINGY_RECONNECT_DELAY", 5*time.Second), "delay between BLE reconnect attempts")
 )
 
 type bridgeState struct {
-	mu            sync.RWMutex
-	cfg           ha.DeviceConfig
-	discoveryMsgs []ha.DiscoveryMessage
-	online        bool
+	mu     sync.RWMutex
+	cfg    ha.DeviceConfig
+	online bool
 }
 
-func (b *bridgeState) setDiscovery(cfg ha.DeviceConfig, msgs []ha.DiscoveryMessage) {
+func (b *bridgeState) setConfig(cfg ha.DeviceConfig) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.cfg = cfg
-	b.discoveryMsgs = msgs
 }
 
 func (b *bridgeState) setOnline(online bool) {
@@ -93,20 +88,11 @@ func (b *bridgeState) setOnline(online bool) {
 	b.online = online
 }
 
-func (b *bridgeState) publishDiscoveryAndAvailability(client mqtt.Client) {
+func (b *bridgeState) publishStatus(client mqtt.Client) {
 	b.mu.RLock()
 	cfg := b.cfg
-	msgs := b.discoveryMsgs
 	online := b.online
 	b.mu.RUnlock()
-
-	for _, m := range msgs {
-		token := client.Publish(m.Topic, 1, true, m.Payload)
-		token.Wait()
-		if token.Error() != nil {
-			log.Printf("failed to publish HA config to %s: %v", m.Topic, token.Error())
-		}
-	}
 
 	avail := ha.PayloadOffline
 	if online {
@@ -116,6 +102,13 @@ func (b *bridgeState) publishDiscoveryAndAvailability(client mqtt.Client) {
 	token.Wait()
 	if token.Error() != nil {
 		log.Printf("failed to publish availability (%s): %v", avail, token.Error())
+	}
+
+	if online {
+		client.Publish(cfg.ModelTopic(), 0, true, ha.DeviceModel)
+		if cfg.FirmwareVersion != "" {
+			client.Publish(cfg.FirmwareTopic(), 0, true, cfg.FirmwareVersion)
+		}
 	}
 }
 
@@ -169,19 +162,7 @@ func connectMQTT(cfg ha.DeviceConfig, state *bridgeState) (mqtt.Client, error) {
 
 	opts.SetOnConnectHandler(func(c mqtt.Client) {
 		log.Printf("connected to MQTT broker %s", *mqttBroker)
-		if *haStatusTopic != "" {
-			tok := c.Subscribe(*haStatusTopic, 1, func(cl mqtt.Client, msg mqtt.Message) {
-				if string(msg.Payload()) == ha.PayloadOnline {
-					log.Printf("Home Assistant birth message received on %s; re-publishing configs", *haStatusTopic)
-					state.publishDiscoveryAndAvailability(cl)
-				}
-			})
-			tok.Wait()
-			if tok.Error() != nil {
-				log.Printf("failed to subscribe to %s: %v", *haStatusTopic, tok.Error())
-			}
-		}
-		state.publishDiscoveryAndAvailability(c)
+		state.publishStatus(c)
 	})
 
 	opts.SetConnectionLostHandler(func(_ mqtt.Client, err error) {
@@ -260,13 +241,13 @@ func runSession(ctx context.Context, t *thingy.Thingy, mqttClient mqtt.Client, c
 	retain := *retainState
 
 	pubSensor := func(key, value string) {
-		publishPlain(mqttClient, cfg.StateTopic(ha.PlatformSensor, key), retain, value)
+		publishPlain(mqttClient, cfg.Topic(ha.PlatformSensor, key), retain, value)
 	}
 	pubBinary := func(key, value string) {
-		publishPlain(mqttClient, cfg.StateTopic(ha.PlatformBinarySensor, key), retain, value)
+		publishPlain(mqttClient, cfg.Topic(ha.PlatformBinarySensor, key), retain, value)
 	}
 
-	// Publish initial readings where readable so HA entities aren't unknown on startup.
+	// Publish initial readings where readable.
 	if enabled[ha.SensorBattery] {
 		if level, err := t.ReadBatteryLevel(); err == nil {
 			pubSensor("battery", strconv.FormatUint(uint64(level), 10))
@@ -466,7 +447,7 @@ func main() {
 	defer func() {
 		if mqttClient != nil && mqttClient.IsConnected() {
 			state.setOnline(false)
-			state.publishDiscoveryAndAvailability(mqttClient)
+			state.publishStatus(mqttClient)
 			mqttClient.Disconnect(250)
 		}
 	}()
@@ -508,12 +489,9 @@ func main() {
 		}
 
 		cfg := ha.DeviceConfig{
-			DiscoveryPrefix: *discoveryPrefix,
 			TopicPrefix:     *topicPrefix,
 			DeviceName:      resolvedName,
-			SuggestedArea:   *suggestedArea,
 			MAC:             t.MAC(),
-			FormattedMAC:    t.FormattedMAC(),
 			FirmwareVersion: fwStr,
 		}
 
@@ -524,12 +502,7 @@ func main() {
 			log.Printf("enabled %d sensor characteristics on Thingy:52 %q", len(enabled), resolvedName)
 		}
 
-		msgs, err := ha.BuildEntityDiscoveryMessages(cfg, enabled)
-		if err != nil {
-			t.Disconnect()
-			log.Fatalf("failed to build Home Assistant MQTT configs: %v", err)
-		}
-		state.setDiscovery(cfg, msgs)
+		state.setConfig(cfg)
 		state.setOnline(true)
 
 		if mqttClient == nil {
@@ -539,7 +512,7 @@ func main() {
 				log.Fatalf("failed to connect to MQTT broker: %v", err)
 			}
 		} else {
-			state.publishDiscoveryAndAvailability(mqttClient)
+			state.publishStatus(mqttClient)
 		}
 
 		runSession(ctx, t, mqttClient, cfg, enabled)
@@ -547,7 +520,7 @@ func main() {
 		t.Disconnect()
 		state.setOnline(false)
 		if mqttClient != nil && mqttClient.IsConnected() {
-			state.publishDiscoveryAndAvailability(mqttClient)
+			state.publishStatus(mqttClient)
 		}
 
 		if ctx.Err() != nil || !*reconnect {
