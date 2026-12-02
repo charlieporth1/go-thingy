@@ -2,9 +2,10 @@ package thingy
 
 import (
 	"context"
-	"encoding/binary"
 	"fmt"
+	"log"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-ble/ble"
@@ -12,8 +13,21 @@ import (
 )
 
 const (
-	TCS_UUID = "ef6801009b3549339b1052ffa9740042"
+	// Standard Bluetooth SIG Battery Service
+	BAS_UUID               = "180f"
+	BAS_BATTERY_LEVEL_UUID = "2a19"
 
+	// Thingy Configuration Service (TCS)
+	TCS_UUID             = "ef6801009b3549339b1052ffa9740042"
+	TCS_DEVICE_NAME_UUID = "ef6801019b3549339b1052ffa9740042"
+	TCS_ADV_PARAMS_UUID  = "ef6801029b3549339b1052ffa9740042"
+	TCS_CONN_PARAMS_UUID = "ef6801049b3549339b1052ffa9740042"
+	TCS_EDDYSTONE_UUID   = "ef6801059b3549339b1052ffa9740042"
+	TCS_CLOUD_TOKEN_UUID = "ef6801069b3549339b1052ffa9740042"
+	TCS_FW_VERSION_UUID  = "ef6801079b3549339b1052ffa9740042"
+	TCS_MTU_UUID         = "ef6801089b3549339b1052ffa9740042"
+
+	// Thingy Environment Service (TES)
 	TES_UUID       = "ef6802009b3549339b1052ffa9740042"
 	TES_TEMP_UUID  = "ef6802019b3549339b1052ffa9740042"
 	TES_PRESS_UUID = "ef6802029b3549339b1052ffa9740042"
@@ -22,11 +36,13 @@ const (
 	TES_COLOR_UUID = "ef6802059b3549339b1052ffa9740042"
 	TES_CONF_UUID  = "ef6802069b3549339b1052ffa9740042"
 
+	// Thingy User Interface Service (UIS)
 	UIS_UUID     = "ef6803009b3549339b1052ffa9740042"
 	UIS_LED_UUID = "ef6803019b3549339b1052ffa9740042"
 	UIS_BTN_UUID = "ef6803029b3549339b1052ffa9740042"
 	UIS_PIN_UUID = "ef6803039b3549339b1052ffa9740042"
 
+	// Thingy Motion Service (TMS)
 	TMS_UUID              = "ef6804009b3549339b1052ffa9740042"
 	TMS_CONF_UUID         = "ef6804019b3549339b1052ffa9740042"
 	TMS_TAP_UUID          = "ef6804029b3549339b1052ffa9740042"
@@ -39,6 +55,7 @@ const (
 	TMS_HEADING_UUID      = "ef6804099b3549339b1052ffa9740042"
 	TMS_GRAVITY_UUID      = "ef68040a9b3549339b1052ffa9740042"
 
+	// Thingy Sound Service (TSS)
 	TSS_UUID              = "ef6805009b3549339b1052ffa9740042"
 	TSS_CONF_UUID         = "ef6805019b3549339b1052ffa9740042"
 	TSS_SPEAKER_DATA_UUID = "ef6805029b3549339b1052ffa9740042"
@@ -46,31 +63,80 @@ const (
 	TSS_MIC_UUID          = "ef6805049b3549339b1052ffa9740042"
 )
 
+var (
+	initBLEOnce sync.Once
+	initBLEErr  error
+)
+
+func ensureBLEDevice() error {
+	initBLEOnce.Do(func() {
+		d, err := dev.NewDevice("default")
+		if err != nil {
+			initBLEErr = err
+			return
+		}
+		ble.SetDefaultDevice(d)
+	})
+	return initBLEErr
+}
+
+// Thingy represents a connected Nordic Thingy:52 BLE peripheral.
 type Thingy struct {
 	cln     ble.Client
 	profile *ble.Profile
+	rawAddr string
 	mac     string
 
+	mu     sync.RWMutex
+	closed bool
+
+	// Environment Service notifications
 	TempNotif  chan float32
 	PressNotif chan float32
 	HumidNotif chan uint8
-	GasNotif   chan struct{ ECO2, TVOC uint16 }
-	ColorNotif chan struct{ Red, Green, Blue, Clear uint16 }
-	BtnNotif   chan bool
+	GasNotif   chan GasData
+	ColorNotif chan ColorData
+
+	// User Interface Service notifications
+	BtnNotif chan bool
+
+	// Battery Service notifications
+	BatteryNotif chan uint8
+
+	// Motion Service notifications
+	TapNotif            chan TapData
+	OrientationNotif    chan Orientation
+	QuaternionNotif     chan QuaternionData
+	StepCounterNotif    chan StepCounterData
+	RawMotionNotif      chan RawMotionData
+	EulerNotif          chan EulerData
+	RotationMatrixNotif chan RotationMatrixData
+	HeadingNotif        chan float32
+	GravityNotif        chan GravityData
+
+	// Sound Service notifications
+	SpeakerStatusNotif chan SpeakerStatus
+	MicNotif           chan MicData
 }
 
+// New connects to a Thingy:52 peripheral whose advertised local name contains deviceName,
+// using a default 60-second connection timeout.
 func New(deviceName string) (*Thingy, error) {
-	d, err := dev.NewDevice("default")
-	if err != nil {
-		return nil, err
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	return NewWithContext(ctx, deviceName)
+}
+
+// NewWithContext connects to a Thingy:52 peripheral whose advertised local name contains deviceName.
+func NewWithContext(ctx context.Context, deviceName string) (*Thingy, error) {
+	if err := ensureBLEDevice(); err != nil {
+		return nil, fmt.Errorf("failed to initialize BLE device: %w", err)
 	}
-	ble.SetDefaultDevice(d)
 
 	filter := func(a ble.Advertisement) bool {
 		return strings.Contains(strings.ToUpper(a.LocalName()), strings.ToUpper(deviceName))
 	}
 
-	ctx := ble.WithSigHandler(context.WithTimeout(context.Background(), 60*time.Second))
 	cln, err := ble.Connect(ctx, filter)
 	if err != nil {
 		return nil, err
@@ -78,81 +144,128 @@ func New(deviceName string) (*Thingy, error) {
 
 	p, err := cln.DiscoverProfile(true)
 	if err != nil {
+		_ = cln.CancelConnection()
 		return nil, err
 	}
 
-	mac := cln.Addr().String()
-	mac = strings.ReplaceAll(mac, ":", "")
+	rawAddr := strings.ToLower(cln.Addr().String())
+	mac := strings.ReplaceAll(rawAddr, ":", "")
+	mac = strings.ReplaceAll(mac, "-", "")
 
 	t := &Thingy{
 		cln:     cln,
 		profile: p,
+		rawAddr: rawAddr,
 		mac:     mac,
 
-		TempNotif:  make(chan float32, 10),
-		PressNotif: make(chan float32, 10),
-		HumidNotif: make(chan uint8, 10),
-		GasNotif:   make(chan struct{ ECO2, TVOC uint16 }, 10),
-		ColorNotif: make(chan struct{ Red, Green, Blue, Clear uint16 }, 10),
-		BtnNotif:   make(chan bool, 10),
+		TempNotif:  make(chan float32, 16),
+		PressNotif: make(chan float32, 16),
+		HumidNotif: make(chan uint8, 16),
+		GasNotif:   make(chan GasData, 16),
+		ColorNotif: make(chan ColorData, 16),
+
+		BtnNotif: make(chan bool, 16),
+
+		BatteryNotif: make(chan uint8, 16),
+
+		TapNotif:            make(chan TapData, 16),
+		OrientationNotif:    make(chan Orientation, 16),
+		QuaternionNotif:     make(chan QuaternionData, 16),
+		StepCounterNotif:    make(chan StepCounterData, 16),
+		RawMotionNotif:      make(chan RawMotionData, 16),
+		EulerNotif:          make(chan EulerData, 16),
+		RotationMatrixNotif: make(chan RotationMatrixData, 16),
+		HeadingNotif:        make(chan float32, 16),
+		GravityNotif:        make(chan GravityData, 16),
+
+		SpeakerStatusNotif: make(chan SpeakerStatus, 16),
+		MicNotif:           make(chan MicData, 16),
 	}
 
 	go func() {
 		<-cln.Disconnected()
-		close(t.TempNotif)
-		close(t.PressNotif)
-		close(t.HumidNotif)
-		close(t.GasNotif)
-		close(t.ColorNotif)
-		close(t.BtnNotif)
+		t.closeChannels()
 	}()
 
 	return t, nil
 }
 
+func (t *Thingy) closeChannels() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.closed {
+		return
+	}
+	t.closed = true
+	close(t.TempNotif)
+	close(t.PressNotif)
+	close(t.HumidNotif)
+	close(t.GasNotif)
+	close(t.ColorNotif)
+	close(t.BtnNotif)
+	close(t.BatteryNotif)
+	close(t.TapNotif)
+	close(t.OrientationNotif)
+	close(t.QuaternionNotif)
+	close(t.StepCounterNotif)
+	close(t.RawMotionNotif)
+	close(t.EulerNotif)
+	close(t.RotationMatrixNotif)
+	close(t.HeadingNotif)
+	close(t.GravityNotif)
+	close(t.SpeakerStatusNotif)
+	close(t.MicNotif)
+}
+
+func sendNonBlocking[T any](t *Thingy, ch chan T, val T) {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	if t.closed {
+		return
+	}
+	select {
+	case ch <- val:
+	default:
+		// Drop oldest and enqueue latest if buffer is full, keeping BLE callback non-blocking.
+		select {
+		case <-ch:
+		default:
+		}
+		select {
+		case ch <- val:
+		default:
+		}
+	}
+}
+
+// MAC returns the separator-free address identifier of the Thingy:52 (e.g. "aabbccddeeff").
 func (t *Thingy) MAC() string {
 	return t.mac
 }
 
+// FormattedMAC returns the colon-separated 6-byte MAC address if the BLE peripheral address
+// is a standard 48-bit MAC (e.g. Linux BlueZ), or empty string if it is a platform UUID (e.g. macOS CoreBluetooth).
+func (t *Thingy) FormattedMAC() string {
+	if len(t.mac) != 12 {
+		return ""
+	}
+	for _, r := range t.mac {
+		if !((r >= '0' && r <= '9') || (r >= 'a' && r <= 'f')) {
+			return ""
+		}
+	}
+	return fmt.Sprintf("%s:%s:%s:%s:%s:%s",
+		t.mac[0:2], t.mac[2:4], t.mac[4:6], t.mac[6:8], t.mac[8:10], t.mac[10:12])
+}
+
+// Disconnected returns a channel that is closed when the BLE connection drops.
+func (t *Thingy) Disconnected() <-chan struct{} {
+	return t.cln.Disconnected()
+}
+
+// Disconnect cancels the BLE connection.
 func (t *Thingy) Disconnect() {
-	t.cln.CancelConnection()
-}
-
-func (t *Thingy) onTempNotif(data []byte) {
-	integer := int8(data[0])
-	decimal := uint8(data[1])
-	temperature := float32(integer) + float32(decimal)/100.0
-	t.TempNotif <- temperature
-}
-
-func (t *Thingy) onPressNotif(data []byte) {
-	integer := binary.LittleEndian.Uint32(data[0:4])
-	decimal := uint8(data[4])
-	pressure := float32(integer) + float32(decimal)/100.0
-	t.PressNotif <- pressure
-}
-
-func (t *Thingy) onHumidNotif(data []byte) {
-	humid := uint8(data[0])
-	t.HumidNotif <- humid
-}
-
-func (t *Thingy) onGasNotif(data []byte) {
-	eco2 := binary.LittleEndian.Uint16(data[0:2])
-	tvoc := binary.LittleEndian.Uint16(data[2:4])
-	t.GasNotif <- struct{ ECO2, TVOC uint16 }{eco2, tvoc}
-}
-
-func (t *Thingy) onColorNotif(data []byte) {
-	red := binary.LittleEndian.Uint16(data[0:2])
-	green := binary.LittleEndian.Uint16(data[2:4])
-	blue := binary.LittleEndian.Uint16(data[4:6])
-	clear := binary.LittleEndian.Uint16(data[6:8])
-	t.ColorNotif <- struct{ Red, Green, Blue, Clear uint16 }{red, green, blue, clear}
-}
-
-func (t *Thingy) onBtnNotif(data []byte) {
-	t.BtnNotif <- data[0] == 1
+	_ = t.cln.CancelConnection()
 }
 
 func (t *Thingy) getCharacteristic(serviceUUID, charUUID string) (*ble.Characteristic, error) {
@@ -171,98 +284,362 @@ func (t *Thingy) getCharacteristic(serviceUUID, charUUID string) (*ble.Character
 	return nil, fmt.Errorf("characteristic %s not found in service %s", charUUID, serviceUUID)
 }
 
-func (t *Thingy) TemperatureEnable() error {
-	c, err := t.getCharacteristic(TES_UUID, TES_TEMP_UUID)
+func (t *Thingy) subscribe(serviceUUID, charUUID string, handler ble.NotificationHandler) error {
+	c, err := t.getCharacteristic(serviceUUID, charUUID)
 	if err != nil {
 		return err
 	}
-	return t.cln.Subscribe(c, false, t.onTempNotif)
+	return t.cln.Subscribe(c, false, handler)
+}
+
+func (t *Thingy) unsubscribe(serviceUUID, charUUID string) error {
+	c, err := t.getCharacteristic(serviceUUID, charUUID)
+	if err != nil {
+		return err
+	}
+	return t.cln.Unsubscribe(c, false)
+}
+
+// --- Configuration Service Reads ---
+
+// ReadFirmwareVersion reads the Thingy:52 firmware version from the Configuration Service.
+func (t *Thingy) ReadFirmwareVersion() (FirmwareVersion, error) {
+	c, err := t.getCharacteristic(TCS_UUID, TCS_FW_VERSION_UUID)
+	if err != nil {
+		return FirmwareVersion{}, err
+	}
+	data, err := t.cln.ReadCharacteristic(c)
+	if err != nil {
+		return FirmwareVersion{}, err
+	}
+	return ParseFirmwareVersion(data)
+}
+
+// --- Battery Service ---
+
+// ReadBatteryLevel reads the current battery percentage (0-100%) from the Battery Service.
+func (t *Thingy) ReadBatteryLevel() (uint8, error) {
+	c, err := t.getCharacteristic(BAS_UUID, BAS_BATTERY_LEVEL_UUID)
+	if err != nil {
+		return 0, err
+	}
+	data, err := t.cln.ReadCharacteristic(c)
+	if err != nil {
+		return 0, err
+	}
+	return ParseBattery(data)
+}
+
+func (t *Thingy) onBatteryNotif(data []byte) {
+	v, err := ParseBattery(data)
+	if err != nil {
+		log.Printf("thingy: %v", err)
+		return
+	}
+	sendNonBlocking(t, t.BatteryNotif, v)
+}
+
+func (t *Thingy) BatteryEnable() error {
+	return t.subscribe(BAS_UUID, BAS_BATTERY_LEVEL_UUID, t.onBatteryNotif)
+}
+
+func (t *Thingy) BatteryDisable() error {
+	return t.unsubscribe(BAS_UUID, BAS_BATTERY_LEVEL_UUID)
+}
+
+// --- Environment Service ---
+
+func (t *Thingy) onTempNotif(data []byte) {
+	v, err := ParseTemperature(data)
+	if err != nil {
+		log.Printf("thingy: %v", err)
+		return
+	}
+	sendNonBlocking(t, t.TempNotif, v)
+}
+
+func (t *Thingy) onPressNotif(data []byte) {
+	v, err := ParsePressure(data)
+	if err != nil {
+		log.Printf("thingy: %v", err)
+		return
+	}
+	sendNonBlocking(t, t.PressNotif, v)
+}
+
+func (t *Thingy) onHumidNotif(data []byte) {
+	v, err := ParseHumidity(data)
+	if err != nil {
+		log.Printf("thingy: %v", err)
+		return
+	}
+	sendNonBlocking(t, t.HumidNotif, v)
+}
+
+func (t *Thingy) onGasNotif(data []byte) {
+	v, err := ParseGas(data)
+	if err != nil {
+		log.Printf("thingy: %v", err)
+		return
+	}
+	sendNonBlocking(t, t.GasNotif, v)
+}
+
+func (t *Thingy) onColorNotif(data []byte) {
+	v, err := ParseColor(data)
+	if err != nil {
+		log.Printf("thingy: %v", err)
+		return
+	}
+	sendNonBlocking(t, t.ColorNotif, v)
+}
+
+func (t *Thingy) TemperatureEnable() error {
+	return t.subscribe(TES_UUID, TES_TEMP_UUID, t.onTempNotif)
 }
 
 func (t *Thingy) TemperatureDisable() error {
-	c, err := t.getCharacteristic(TES_UUID, TES_TEMP_UUID)
-	if err != nil {
-		return err
-	}
-	return t.cln.Unsubscribe(c, false)
+	return t.unsubscribe(TES_UUID, TES_TEMP_UUID)
 }
 
 func (t *Thingy) PressureEnable() error {
-	c, err := t.getCharacteristic(TES_UUID, TES_PRESS_UUID)
-	if err != nil {
-		return err
-	}
-	return t.cln.Subscribe(c, false, t.onPressNotif)
+	return t.subscribe(TES_UUID, TES_PRESS_UUID, t.onPressNotif)
 }
 
 func (t *Thingy) PressureDisable() error {
-	c, err := t.getCharacteristic(TES_UUID, TES_PRESS_UUID)
-	if err != nil {
-		return err
-	}
-	return t.cln.Unsubscribe(c, false)
+	return t.unsubscribe(TES_UUID, TES_PRESS_UUID)
 }
 
 func (t *Thingy) HumidityEnable() error {
-	c, err := t.getCharacteristic(TES_UUID, TES_HUMID_UUID)
-	if err != nil {
-		return err
-	}
-	return t.cln.Subscribe(c, false, t.onHumidNotif)
+	return t.subscribe(TES_UUID, TES_HUMID_UUID, t.onHumidNotif)
 }
 
 func (t *Thingy) HumidityDisable() error {
-	c, err := t.getCharacteristic(TES_UUID, TES_HUMID_UUID)
-	if err != nil {
-		return err
-	}
-	return t.cln.Unsubscribe(c, false)
+	return t.unsubscribe(TES_UUID, TES_HUMID_UUID)
 }
 
 func (t *Thingy) GasEnable() error {
-	c, err := t.getCharacteristic(TES_UUID, TES_GAS_UUID)
-	if err != nil {
-		return err
-	}
-	return t.cln.Subscribe(c, false, t.onGasNotif)
+	return t.subscribe(TES_UUID, TES_GAS_UUID, t.onGasNotif)
 }
 
 func (t *Thingy) GasDisable() error {
-	c, err := t.getCharacteristic(TES_UUID, TES_GAS_UUID)
-	if err != nil {
-		return err
-	}
-	return t.cln.Unsubscribe(c, false)
+	return t.unsubscribe(TES_UUID, TES_GAS_UUID)
 }
 
 func (t *Thingy) ColorEnable() error {
-	c, err := t.getCharacteristic(TES_UUID, TES_COLOR_UUID)
-	if err != nil {
-		return err
-	}
-	return t.cln.Subscribe(c, false, t.onColorNotif)
+	return t.subscribe(TES_UUID, TES_COLOR_UUID, t.onColorNotif)
 }
 
 func (t *Thingy) ColorDisable() error {
-	c, err := t.getCharacteristic(TES_UUID, TES_COLOR_UUID)
+	return t.unsubscribe(TES_UUID, TES_COLOR_UUID)
+}
+
+// --- User Interface Service ---
+
+func (t *Thingy) onBtnNotif(data []byte) {
+	v, err := ParseButton(data)
 	if err != nil {
-		return err
+		log.Printf("thingy: %v", err)
+		return
 	}
-	return t.cln.Unsubscribe(c, false)
+	sendNonBlocking(t, t.BtnNotif, v)
 }
 
 func (t *Thingy) ButtonEnable() error {
-	c, err := t.getCharacteristic(UIS_UUID, UIS_BTN_UUID)
-	if err != nil {
-		return err
-	}
-	return t.cln.Subscribe(c, false, t.onBtnNotif)
+	return t.subscribe(UIS_UUID, UIS_BTN_UUID, t.onBtnNotif)
 }
 
 func (t *Thingy) ButtonDisable() error {
-	c, err := t.getCharacteristic(UIS_UUID, UIS_BTN_UUID)
+	return t.unsubscribe(UIS_UUID, UIS_BTN_UUID)
+}
+
+// --- Motion Service ---
+
+func (t *Thingy) onTapNotif(data []byte) {
+	v, err := ParseTap(data)
 	if err != nil {
-		return err
+		log.Printf("thingy: %v", err)
+		return
 	}
-	return t.cln.Unsubscribe(c, false)
+	sendNonBlocking(t, t.TapNotif, v)
+}
+
+func (t *Thingy) onOrientationNotif(data []byte) {
+	v, err := ParseOrientation(data)
+	if err != nil {
+		log.Printf("thingy: %v", err)
+		return
+	}
+	sendNonBlocking(t, t.OrientationNotif, v)
+}
+
+func (t *Thingy) onQuaternionNotif(data []byte) {
+	v, err := ParseQuaternion(data)
+	if err != nil {
+		log.Printf("thingy: %v", err)
+		return
+	}
+	sendNonBlocking(t, t.QuaternionNotif, v)
+}
+
+func (t *Thingy) onStepCounterNotif(data []byte) {
+	v, err := ParseStepCounter(data)
+	if err != nil {
+		log.Printf("thingy: %v", err)
+		return
+	}
+	sendNonBlocking(t, t.StepCounterNotif, v)
+}
+
+func (t *Thingy) onRawMotionNotif(data []byte) {
+	v, err := ParseRawMotion(data)
+	if err != nil {
+		log.Printf("thingy: %v", err)
+		return
+	}
+	sendNonBlocking(t, t.RawMotionNotif, v)
+}
+
+func (t *Thingy) onEulerNotif(data []byte) {
+	v, err := ParseEuler(data)
+	if err != nil {
+		log.Printf("thingy: %v", err)
+		return
+	}
+	sendNonBlocking(t, t.EulerNotif, v)
+}
+
+func (t *Thingy) onRotationMatrixNotif(data []byte) {
+	v, err := ParseRotationMatrix(data)
+	if err != nil {
+		log.Printf("thingy: %v", err)
+		return
+	}
+	sendNonBlocking(t, t.RotationMatrixNotif, v)
+}
+
+func (t *Thingy) onHeadingNotif(data []byte) {
+	v, err := ParseHeading(data)
+	if err != nil {
+		log.Printf("thingy: %v", err)
+		return
+	}
+	sendNonBlocking(t, t.HeadingNotif, v)
+}
+
+func (t *Thingy) onGravityNotif(data []byte) {
+	v, err := ParseGravity(data)
+	if err != nil {
+		log.Printf("thingy: %v", err)
+		return
+	}
+	sendNonBlocking(t, t.GravityNotif, v)
+}
+
+func (t *Thingy) TapEnable() error {
+	return t.subscribe(TMS_UUID, TMS_TAP_UUID, t.onTapNotif)
+}
+
+func (t *Thingy) TapDisable() error {
+	return t.unsubscribe(TMS_UUID, TMS_TAP_UUID)
+}
+
+func (t *Thingy) OrientationEnable() error {
+	return t.subscribe(TMS_UUID, TMS_ORIENTATION_UUID, t.onOrientationNotif)
+}
+
+func (t *Thingy) OrientationDisable() error {
+	return t.unsubscribe(TMS_UUID, TMS_ORIENTATION_UUID)
+}
+
+func (t *Thingy) QuaternionEnable() error {
+	return t.subscribe(TMS_UUID, TMS_QUATERNION_UUID, t.onQuaternionNotif)
+}
+
+func (t *Thingy) QuaternionDisable() error {
+	return t.unsubscribe(TMS_UUID, TMS_QUATERNION_UUID)
+}
+
+func (t *Thingy) StepCounterEnable() error {
+	return t.subscribe(TMS_UUID, TMS_STEP_COUNTER_UUID, t.onStepCounterNotif)
+}
+
+func (t *Thingy) StepCounterDisable() error {
+	return t.unsubscribe(TMS_UUID, TMS_STEP_COUNTER_UUID)
+}
+
+func (t *Thingy) RawDataEnable() error {
+	return t.subscribe(TMS_UUID, TMS_RAW_DATA_UUID, t.onRawMotionNotif)
+}
+
+func (t *Thingy) RawDataDisable() error {
+	return t.unsubscribe(TMS_UUID, TMS_RAW_DATA_UUID)
+}
+
+func (t *Thingy) EulerEnable() error {
+	return t.subscribe(TMS_UUID, TMS_EULER_UUID, t.onEulerNotif)
+}
+
+func (t *Thingy) EulerDisable() error {
+	return t.unsubscribe(TMS_UUID, TMS_EULER_UUID)
+}
+
+func (t *Thingy) RotationMatrixEnable() error {
+	return t.subscribe(TMS_UUID, TMS_ROTATION_UUID, t.onRotationMatrixNotif)
+}
+
+func (t *Thingy) RotationMatrixDisable() error {
+	return t.unsubscribe(TMS_UUID, TMS_ROTATION_UUID)
+}
+
+func (t *Thingy) HeadingEnable() error {
+	return t.subscribe(TMS_UUID, TMS_HEADING_UUID, t.onHeadingNotif)
+}
+
+func (t *Thingy) HeadingDisable() error {
+	return t.unsubscribe(TMS_UUID, TMS_HEADING_UUID)
+}
+
+func (t *Thingy) GravityEnable() error {
+	return t.subscribe(TMS_UUID, TMS_GRAVITY_UUID, t.onGravityNotif)
+}
+
+func (t *Thingy) GravityDisable() error {
+	return t.unsubscribe(TMS_UUID, TMS_GRAVITY_UUID)
+}
+
+// --- Sound Service ---
+
+func (t *Thingy) onSpeakerStatusNotif(data []byte) {
+	v, err := ParseSpeakerStatus(data)
+	if err != nil {
+		log.Printf("thingy: %v", err)
+		return
+	}
+	sendNonBlocking(t, t.SpeakerStatusNotif, v)
+}
+
+func (t *Thingy) onMicNotif(data []byte) {
+	v, err := ParseMic(data)
+	if err != nil {
+		log.Printf("thingy: %v", err)
+		return
+	}
+	sendNonBlocking(t, t.MicNotif, v)
+}
+
+func (t *Thingy) SpeakerStatusEnable() error {
+	return t.subscribe(TSS_UUID, TSS_SPEAKER_STAT_UUID, t.onSpeakerStatusNotif)
+}
+
+func (t *Thingy) SpeakerStatusDisable() error {
+	return t.unsubscribe(TSS_UUID, TSS_SPEAKER_STAT_UUID)
+}
+
+func (t *Thingy) MicrophoneEnable() error {
+	return t.subscribe(TSS_UUID, TSS_MIC_UUID, t.onMicNotif)
+}
+
+func (t *Thingy) MicrophoneDisable() error {
+	return t.unsubscribe(TSS_UUID, TSS_MIC_UUID)
 }
