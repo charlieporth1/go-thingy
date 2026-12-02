@@ -84,6 +84,7 @@ func ensureBLEDevice() error {
 type Thingy struct {
 	cln     ble.Client
 	profile *ble.Profile
+	name    string
 	rawAddr string
 	mac     string
 
@@ -119,8 +120,21 @@ type Thingy struct {
 	MicNotif           chan MicData
 }
 
+var tcsServiceUUID = ble.MustParse(TCS_UUID)
+
+// IsThingyAdvertisement reports whether a BLE advertisement belongs to a Nordic Thingy:52
+// by checking for the Thingy Configuration Service UUID or a "Thingy" local name.
+func IsThingyAdvertisement(a ble.Advertisement) bool {
+	for _, svc := range a.Services() {
+		if svc.Equal(tcsServiceUUID) {
+			return true
+		}
+	}
+	return strings.Contains(strings.ToUpper(a.LocalName()), "THINGY")
+}
+
 // New connects to a Thingy:52 peripheral whose advertised local name contains deviceName,
-// using a default 60-second connection timeout.
+// or auto-discovers any nearby Thingy:52 when deviceName is empty, using a 60-second timeout.
 func New(deviceName string) (*Thingy, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
@@ -128,13 +142,29 @@ func New(deviceName string) (*Thingy, error) {
 }
 
 // NewWithContext connects to a Thingy:52 peripheral whose advertised local name contains deviceName.
+// If deviceName is empty, it auto-discovers any nearby Thingy:52 advertising the Thingy Configuration Service.
 func NewWithContext(ctx context.Context, deviceName string) (*Thingy, error) {
 	if err := ensureBLEDevice(); err != nil {
 		return nil, fmt.Errorf("failed to initialize BLE device: %w", err)
 	}
 
+	target := strings.TrimSpace(deviceName)
+	var discoveredName string
+	var nameMu sync.Mutex
+
 	filter := func(a ble.Advertisement) bool {
-		return strings.Contains(strings.ToUpper(a.LocalName()), strings.ToUpper(deviceName))
+		matched := false
+		if target == "" {
+			matched = IsThingyAdvertisement(a)
+		} else {
+			matched = strings.Contains(strings.ToUpper(a.LocalName()), strings.ToUpper(target))
+		}
+		if matched {
+			nameMu.Lock()
+			discoveredName = strings.TrimSpace(a.LocalName())
+			nameMu.Unlock()
+		}
+		return matched
 	}
 
 	cln, err := ble.Connect(ctx, filter)
@@ -152,9 +182,17 @@ func NewWithContext(ctx context.Context, deviceName string) (*Thingy, error) {
 	mac := strings.ReplaceAll(rawAddr, ":", "")
 	mac = strings.ReplaceAll(mac, "-", "")
 
+	nameMu.Lock()
+	advName := discoveredName
+	nameMu.Unlock()
+	if advName == "" {
+		advName = strings.TrimSpace(cln.Name())
+	}
+
 	t := &Thingy{
 		cln:     cln,
 		profile: p,
+		name:    advName,
 		rawAddr: rawAddr,
 		mac:     mac,
 
@@ -238,6 +276,11 @@ func sendNonBlocking[T any](t *Thingy, ch chan T, val T) {
 	}
 }
 
+// Name returns the advertised BLE local name of the Thingy:52, if available.
+func (t *Thingy) Name() string {
+	return t.name
+}
+
 // MAC returns the separator-free address identifier of the Thingy:52 (e.g. "aabbccddeeff").
 func (t *Thingy) MAC() string {
 	return t.mac
@@ -301,6 +344,19 @@ func (t *Thingy) unsubscribe(serviceUUID, charUUID string) error {
 }
 
 // --- Configuration Service Reads ---
+
+// ReadDeviceName reads the configured device name from the Thingy Configuration Service.
+func (t *Thingy) ReadDeviceName() (string, error) {
+	c, err := t.getCharacteristic(TCS_UUID, TCS_DEVICE_NAME_UUID)
+	if err != nil {
+		return "", err
+	}
+	data, err := t.cln.ReadCharacteristic(c)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimRight(strings.TrimSpace(string(data)), "\x00"), nil
+}
 
 // ReadFirmwareVersion reads the Thingy:52 firmware version from the Configuration Service.
 func (t *Thingy) ReadFirmwareVersion() (FirmwareVersion, error) {

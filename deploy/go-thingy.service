@@ -1,0 +1,27 @@
+[Unit]
+Description=Go Thingy:52 BLE to Home Assistant MQTT Bridge
+After=network-online.target bluetooth.target
+Wants=network-online.target bluetooth.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/go-thingy
+Restart=always
+RestartSec=5
+
+# Leave THINGY_NAME empty to auto-discover any nearby Thingy:52
+Environment="THINGY_NAME="
+Environment="THINGY_AREA="
+Environment="MQTT_BROKER=tcp://localhost:1883"
+Environment="MQTT_USER="
+Environment="MQTT_PASS="
+Environment="THINGY_SENSORS=all"
+Environment="THINGY_MIN_INTERVAL=1s"
+Environment="THINGY_RETAIN_STATE=true"
+
+# Grant Bluetooth HCI access without requiring full root privileges
+AmbientCapabilities=CAP_NET_RAW CAP_NET_ADMIN
+CapabilityBoundingSet=CAP_NET_RAW CAP_NET_ADMIN
+
+[Install]
+WantedBy=multi-user.target

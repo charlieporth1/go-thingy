@@ -67,3 +67,34 @@ All notable changes made to modernize `go-thingy` for full Nordic Thingy:52 sens
 - **Negative Temperature Decoding**: Fixed `ParseTemperature` subtracting fractional hundredths when the signed integer part is negative (e.g., `-5` and `25` now correctly decodes to `-5.25°C` instead of `-4.75°C`).
 - **Discovery Retention**: Changed MQTT discovery publishing from `retained=false` to `retained=true` so Home Assistant retains entities across restarts.
 - **Topic Sanitization**: Sanitized MQTT topic slugs and client IDs so device names containing spaces or special characters work reliably with Home Assistant MQTT discovery.
+
+## [2.1.0] - 2026-12-02
+
+### Added
+
+#### Plug-and-Play Home Assistant Deployment
+- **BLE Auto-Discovery (`thingy/thingy.go`)**:
+  - Added `IsThingyAdvertisement(a ble.Advertisement)` matching any Nordic Thingy:52 advertising the Thingy Configuration Service UUID (`ef680100-...`) or `"Thingy"` local name.
+  - Made `--name` default to `""` (empty) so `go-thingy` automatically discovers nearby Thingy:52 devices without requiring manual BLE name configuration.
+  - Added `t.Name()` and `t.ReadDeviceName()` (from `TCS_DEVICE_NAME_UUID`) to automatically populate the Home Assistant device name from the Thingy:52 itself.
+- **Home Assistant Add-on (`repository.yaml`, `addon/config.yaml`, `addon/Dockerfile`, `addon/run.sh`, `addon/DOCS.md`)**:
+  - Added a ready-to-install Home Assistant OS / Supervised Add-on with `host_network: true`, `host_dbus: true`, `NET_ADMIN`/`NET_RAW`, and `services: [mqtt:want]`.
+  - Automatically discovers Home Assistant's Mosquitto MQTT broker host, port, username, and password via `bashio::services mqtt` with zero manual MQTT configuration.
+- **Docker, Docker Compose & Systemd (`Dockerfile`, `docker-compose.yml`, `deploy/go-thingy.service`)**:
+  - Added a multi-stage `Dockerfile` and plug-and-play `docker-compose.yml` configured for host Bluetooth access.
+  - Added a `systemd` service unit with `CAP_NET_RAW` and `CAP_NET_ADMIN` ambient capabilities for Linux / Raspberry Pi deployments.
+- **Full Environment Variable & Area Support (`main.go`, `ha/discovery.go`)**:
+  - Added environment variable fallbacks for all CLI flags (`THINGY_NAME`, `THINGY_AREA`, `MQTT_BROKER`, `MQTT_HOST` + `MQTT_PORT`, `MQTT_USER`, `MQTT_PASS`, `MQTT_CLIENT_ID`, `HA_DISCOVERY_PREFIX`, `MQTT_TOPIC_PREFIX`, `HA_STATUS_TOPIC`, `THINGY_SENSORS`, `THINGY_MIN_INTERVAL`, `THINGY_RETAIN_STATE`, `THINGY_CONNECT_TIMEOUT`, `THINGY_RECONNECT`, `THINGY_RECONNECT_DELAY`).
+  - Added `--area` / `THINGY_AREA` flag mapped to Home Assistant's `suggested_area` device metadata.
+  - Added `--retain-state` / `THINGY_RETAIN_STATE` (default `true`) so Home Assistant restores the last known sensor values immediately after a restart instead of showing `Unknown`.
+
+### Changed
+- **Explicit Device Model Metadata (`ha/discovery.go`)**:
+  - Updated the Home Assistant MQTT discovery `dev` block to emit explicit full keys including `"model": "Thingy:52"`, `"model_id": "PCA20020"`, `"manufacturer": "Nordic Semiconductor"`, `"sw_version"`, `"connections"`, and optional `"suggested_area"`.
+- **Sensible Plug-and-Play Defaults (`main.go`)**:
+  - Replaced hardcoded author-specific defaults (`--name "Office"`, `--mqtt "tcp://10.10.3.12:1883"`) with `--name ""` (auto-discover) and `--mqtt "tcp://localhost:1883"`.
+  - Default MQTT client ID now uses the device's unique `NodeID` (`go-thingy-<node_id>`) to avoid broker client ID collisions when running multiple Thingy:52 devices.
+
+### Tests & Documentation
+- Added `TestIsThingyAdvertisement` in `thingy/thingy_test.go` and updated `TestBuildDeviceDiscoveryPayload` in `ha/discovery_test.go` to verify `model: "Thingy:52"`, `model_id: "PCA20020"`, and `suggested_area`.
+- Updated `README.md` with Plug-and-Play Quick Start guides for the Home Assistant Add-on, Docker Compose, and Systemd.

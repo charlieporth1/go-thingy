@@ -49,6 +49,7 @@ func TestBuildDeviceDiscoveryPayload(t *testing.T) {
 		DiscoveryPrefix: "homeassistant",
 		TopicPrefix:     "go-thingy",
 		DeviceName:      "Living Room Thingy",
+		SuggestedArea:   "Living Room",
 		MAC:             "aabbccddeeff",
 		FormattedMAC:    "aa:bb:cc:dd:ee:ff",
 		FirmwareVersion: "2.2.0",
@@ -87,7 +88,11 @@ func TestBuildDeviceDiscoveryPayload(t *testing.T) {
 	if !ok {
 		t.Fatal("missing dev block")
 	}
-	if dev["mf"] != "Nordic Semiconductor" || dev["mdl"] != "Thingy:52" || dev["sw"] != "2.2.0" {
+	if dev["manufacturer"] != "Nordic Semiconductor" ||
+		dev["model"] != "Thingy:52" ||
+		dev["model_id"] != "PCA20020" ||
+		dev["sw_version"] != "2.2.0" ||
+		dev["suggested_area"] != "Living Room" {
 		t.Fatalf("unexpected dev metadata: %+v", dev)
 	}
 

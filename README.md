@@ -1,6 +1,30 @@
 # Go Thingy
 
-A Go application and library to interact with **Nordic Thingy:52** devices over Bluetooth LE. It reads all Thingy:52 sensor data and publishes it to an MQTT broker using the modern **Home Assistant MQTT Device-Based Discovery** protocol (Home Assistant 2025/2026+).
+A plug-and-play Go application, Home Assistant Add-on, and library to interact with **Nordic Thingy:52** devices over Bluetooth LE. It automatically discovers nearby Thingy:52 devices, reads all sensor data, and publishes it to Home Assistant using **MQTT Device-Based Discovery** (Home Assistant 2025/2026+).
+
+## Plug-and-Play Quick Start
+
+### Option 1: Home Assistant Add-on (HAOS / Supervised)
+1. Ensure the **Mosquitto broker** add-on and **MQTT** integration are installed in Home Assistant.
+2. Add this repository URL in **Settings → Apps / Add-ons → Add-on Store → Repositories** (uses `repository.yaml` and `addon/`).
+3. Install and start **Go Thingy:52** — MQTT credentials are automatically discovered from the Home Assistant Supervisor, and nearby Thingy:52 devices are auto-discovered over BLE with zero manual configuration.
+
+### Option 2: Docker Compose
+```sh
+docker compose up -d
+```
+Edit [docker-compose.yml](docker-compose.yml) to point `MQTT_BROKER` (and optional `MQTT_USER` / `MQTT_PASS`) at your broker. Leave `THINGY_NAME` empty to auto-discover any nearby Thingy:52.
+
+### Option 3: Standalone Binary / Systemd (Linux & macOS)
+```sh
+go build .
+# Auto-discover any nearby Thingy:52 and publish to local MQTT broker:
+sudo ./go-thingy --mqtt "tcp://your-broker:1883" --mqtt-user "mqtt" --mqtt-pass "secret"
+```
+For Raspberry Pi / Linux background operation, copy [deploy/go-thingy.service](deploy/go-thingy.service) to `/etc/systemd/system/go-thingy.service`, adjust environment variables, and run:
+```sh
+sudo systemctl enable --now go-thingy
+```
 
 ## Supported Thingy:52 Sensors
 
@@ -11,52 +35,37 @@ A Go application and library to interact with **Nordic Thingy:52** devices over 
 | **User Interface (UIS)** | Button | Button (`binary_sensor`) |
 | **Motion (TMS)** | Tap, Orientation, Step Counter, Heading, Euler Angles, Gravity Vector, Raw IMU (Accelerometer, Gyroscope, Compass), Quaternion, Rotation Matrix | Tap Direction (`enum`), Tap Count, Orientation (`enum`), Step Counter (`total_increasing`), Step Counter Duration (`ms`), Heading (`°`), Euler Roll/Pitch/Yaw (`°`), Gravity X/Y/Z (`m/s²`), Accelerometer X/Y/Z (`g`), Gyroscope X/Y/Z (`°/s`), Compass X/Y/Z (`µT`), Quaternion W/X/Y/Z (diagnostic), Rotation Matrix (diagnostic + JSON attributes) |
 | **Sound (TSS)** | Speaker Status, Microphone (ADPCM activity level) | Speaker Status (`enum`, diagnostic), Microphone Activity (`%`) |
-| **Configuration (TCS)** | Firmware Version | Populates Home Assistant device `sw_version` |
+| **Configuration (TCS)** | Device Name, Firmware Version | Auto-populates Home Assistant device `name` and `sw_version` |
 
-## Application Usage
+## Configuration (CLI Flags & Environment Variables)
 
-### Prerequisites
+Every CLI flag can also be configured via its corresponding environment variable:
 
-- Go 1.23 or later
-- A Nordic Thingy:52 device
-- An MQTT broker (e.g., Mosquitto) connected to Home Assistant
-
-### Building
-
-```sh
-go build .
-```
-
-### Running
-
-Run the application (with `sudo` or `CAP_NET_RAW`/`CAP_NET_ADMIN` on Linux for BLE access):
-
-```sh
-sudo ./go-thingy --name "Office" --mqtt "tcp://your-broker:1883" --mqtt-user "mqtt" --mqtt-pass "secret"
-```
-
-#### Flags
-
-- `--name`: Name of the BLE peripheral to connect to (default `"Office"`).
-- `--mqtt`: MQTT broker address (default `"tcp://10.10.3.12:1883"`).
-- `--mqtt-user`: MQTT username (falls back to `MQTT_USER` environment variable).
-- `--mqtt-pass`: MQTT password (falls back to `MQTT_PASS` environment variable).
-- `--client-id`: MQTT client ID (defaults to `go-thingy-<sanitized-name>`).
-- `--discovery-prefix`: Home Assistant MQTT discovery prefix (default `"homeassistant"`).
-- `--topic-prefix`: Base MQTT topic prefix for state and availability (default `"go-thingy"`).
-- `--ha-status-topic`: Home Assistant birth/LWT topic to automatically re-publish discovery when HA restarts (default `"homeassistant/status"`).
-- `--sensors`: Comma-separated sensor groups or names to enable (default `"all"`). Groups: `all`, `environment`, `battery`, `ui`, `motion`, `sound`. Prefix with `-` to exclude (e.g., `--sensors "all,-microphone"` or `--sensors "environment,battery,button"`).
-- `--min-interval`: Minimum publish interval for high-frequency motion and sound sensors (default `1s`). Instant events (button, tap, orientation) are never throttled.
-- `--connect-timeout`: BLE connection timeout per attempt (default `60s`).
-- `--reconnect`: Automatically reconnect if the BLE connection drops (default `true`).
-- `--reconnect-delay`: Delay between BLE reconnect attempts (default `5s`).
+| Flag | Environment Variable | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `--name` | `THINGY_NAME` | `""` | BLE peripheral name filter. Leave empty to auto-discover any nearby Thingy:52. |
+| `--area` | `THINGY_AREA` | `""` | Optional Home Assistant `suggested_area` (e.g., `"Office"`). |
+| `--mqtt` | `MQTT_BROKER` (or `MQTT_HOST` + `MQTT_PORT`) | `"tcp://localhost:1883"` | MQTT broker URI. |
+| `--mqtt-user` | `MQTT_USER` | `""` | MQTT username. |
+| `--mqtt-pass` | `MQTT_PASS` | `""` | MQTT password. |
+| `--client-id` | `MQTT_CLIENT_ID` | `"go-thingy-<node_id>"` | MQTT client ID. |
+| `--discovery-prefix` | `HA_DISCOVERY_PREFIX` | `"homeassistant"` | Home Assistant MQTT discovery prefix. |
+| `--topic-prefix` | `MQTT_TOPIC_PREFIX` | `"go-thingy"` | Base MQTT topic prefix for state and availability. |
+| `--ha-status-topic` | `HA_STATUS_TOPIC` | `"homeassistant/status"` | Home Assistant birth topic for automatic discovery re-publishing. |
+| `--sensors` | `THINGY_SENSORS` | `"all"` | Comma-separated sensor groups (`all`, `environment`, `battery`, `ui`, `motion`, `sound`) or individual names; prefix with `-` to exclude. |
+| `--min-interval` | `THINGY_MIN_INTERVAL` | `"1s"` | Minimum publish interval for high-frequency motion/sound sensors. Instant events (button, tap, orientation) are never throttled. |
+| `--retain-state` | `THINGY_RETAIN_STATE` | `true` | Retain sensor state messages on the MQTT broker so HA restores values immediately on reboot. |
+| `--connect-timeout` | `THINGY_CONNECT_TIMEOUT` | `"60s"` | BLE connection timeout per attempt. |
+| `--reconnect` | `THINGY_RECONNECT` | `true` | Automatically reconnect if the BLE connection drops. |
+| `--reconnect-delay` | `THINGY_RECONNECT_DELAY` | `"5s"` | Delay between BLE reconnect attempts. |
 
 ## Home Assistant Integration
 
 `go-thingy` uses Home Assistant's **Device-Based MQTT Discovery** (`<discovery_prefix>/device/<node_id>/config`) with:
 
+- Explicit device metadata: `manufacturer: "Nordic Semiconductor"`, `model: "Thingy:52"`, `model_id: "PCA20020"`, `sw_version`, `connections`, and optional `suggested_area`.
 - Single retained device discovery payload (`dev`, `o`, `cmps`, `avty_t`) — no deprecated `object_id` keys.
-- MQTT Last Will and Testament (LWT) and online/offline availability tracking.
+- MQTT Last Will and Testament (LWT), online/offline availability tracking, and retained sensor states.
 - Automatic discovery re-publishing when Home Assistant restarts (`homeassistant/status` birth message).
 - Long-Term Statistics (`state_class: measurement` / `total_increasing`) and modern `device_class` definitions (`atmospheric_pressure`, `volatile_organic_compounds_parts`, `enum`, `battery`, etc.).
 - Dedicated per-characteristic state topics so Home Assistant never logs missing-key template warnings.
@@ -74,7 +83,8 @@ import (
 )
 
 func main() {
-	t, err := thingy.New("Office")
+	// Pass "" to auto-discover any nearby Thingy:52, or a name substring like "Office".
+	t, err := thingy.New("")
 	if err != nil {
 		log.Fatalf("Failed to connect to Thingy: %s", err)
 	}

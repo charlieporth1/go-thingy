@@ -4,6 +4,8 @@ import (
 	"encoding/binary"
 	"math"
 	"testing"
+
+	"github.com/go-ble/ble"
 )
 
 func almostEqual(a, b, tol float32) bool {
@@ -294,5 +296,47 @@ func TestFormattedMAC(t *testing.T) {
 	thUUID := &Thingy{mac: "1234567890abcdef1234567890abcdef"}
 	if got := thUUID.FormattedMAC(); got != "" {
 		t.Fatalf("got %q, want empty string for UUID", got)
+	}
+}
+
+type fakeAdvertisement struct {
+	name     string
+	services []ble.UUID
+}
+
+func (f fakeAdvertisement) LocalName() string                   { return f.name }
+func (f fakeAdvertisement) ManufacturerData() []byte            { return nil }
+func (f fakeAdvertisement) ServiceData() []ble.ServiceData      { return nil }
+func (f fakeAdvertisement) Services() []ble.UUID                { return f.services }
+func (f fakeAdvertisement) OverflowService() []ble.UUID         { return nil }
+func (f fakeAdvertisement) TxPowerLevel() int                   { return 0 }
+func (f fakeAdvertisement) Connectable() bool                   { return true }
+func (f fakeAdvertisement) SolicitedService() []ble.UUID        { return nil }
+func (f fakeAdvertisement) RSSI() int                           { return -50 }
+func (f fakeAdvertisement) Addr() ble.Addr                      { return ble.NewAddr("aa:bb:cc:dd:ee:ff") }
+
+func TestIsThingyAdvertisement(t *testing.T) {
+	// Matches by TCS service UUID even with a custom device name
+	advByUUID := fakeAdvertisement{
+		name:     "Office Sensor",
+		services: []ble.UUID{ble.MustParse(TCS_UUID)},
+	}
+	if !IsThingyAdvertisement(advByUUID) {
+		t.Fatal("expected advertisement with TCS_UUID to match Thingy:52")
+	}
+
+	// Matches by default Thingy name
+	advByName := fakeAdvertisement{name: "Thingy"}
+	if !IsThingyAdvertisement(advByName) {
+		t.Fatal("expected advertisement named Thingy to match Thingy:52")
+	}
+
+	// Unrelated BLE peripheral should not match
+	other := fakeAdvertisement{
+		name:     "Random Beacon",
+		services: []ble.UUID{ble.MustParse("180f")},
+	}
+	if IsThingyAdvertisement(other) {
+		t.Fatal("unrelated BLE device should not match Thingy:52")
 	}
 }

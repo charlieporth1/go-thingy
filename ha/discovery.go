@@ -7,9 +7,11 @@ import (
 )
 
 const (
-	AppName    = "go-thingy"
-	AppVersion = "2.0.0"
-	AppURL     = "https://github.com/matst80/go-thingy"
+	AppName       = "go-thingy"
+	AppVersion    = "2.1.0"
+	AppURL        = "https://github.com/matst80/go-thingy"
+	DeviceModel   = "Thingy:52"
+	DeviceModelID = "PCA20020"
 
 	PayloadOnline  = "online"
 	PayloadOffline = "offline"
@@ -164,6 +166,7 @@ type DeviceConfig struct {
 	DiscoveryPrefix string
 	TopicPrefix     string
 	DeviceName      string
+	SuggestedArea   string
 	MAC             string
 	FormattedMAC    string
 	FirmwareVersion string
@@ -203,12 +206,14 @@ func (c DeviceConfig) StateTopic(key string) string {
 }
 
 type deviceBlock struct {
-	Identifiers  []string   `json:"ids"`
-	Connections  [][]string `json:"cns,omitempty"`
-	Name         string     `json:"name"`
-	Manufacturer string     `json:"mf"`
-	Model        string     `json:"mdl"`
-	SWVersion    string     `json:"sw,omitempty"`
+	Identifiers   []string   `json:"identifiers"`
+	Connections   [][]string `json:"connections,omitempty"`
+	Name          string     `json:"name"`
+	Manufacturer  string     `json:"manufacturer"`
+	Model         string     `json:"model"`
+	ModelID       string     `json:"model_id,omitempty"`
+	SWVersion     string     `json:"sw_version,omitempty"`
+	SuggestedArea string     `json:"suggested_area,omitempty"`
 }
 
 type originBlock struct {
@@ -257,11 +262,13 @@ func BuildDeviceDiscoveryPayload(cfg DeviceConfig, enabled map[string]bool) ([]b
 	}
 
 	dev := deviceBlock{
-		Identifiers:  []string{nodeID},
-		Name:         cfg.DeviceName,
-		Manufacturer: "Nordic Semiconductor",
-		Model:        "Thingy:52",
-		SWVersion:    cfg.FirmwareVersion,
+		Identifiers:   []string{nodeID},
+		Name:          cfg.DeviceName,
+		Manufacturer:  "Nordic Semiconductor",
+		Model:         DeviceModel,
+		ModelID:       DeviceModelID,
+		SWVersion:     cfg.FirmwareVersion,
+		SuggestedArea: strings.TrimSpace(cfg.SuggestedArea),
 	}
 	if cfg.FormattedMAC != "" {
 		dev.Connections = [][]string{{"mac", cfg.FormattedMAC}}

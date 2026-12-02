@@ -1,0 +1,25 @@
+services:
+  go-thingy:
+    build: .
+    container_name: go-thingy
+    restart: unless-stopped
+    network_mode: host
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+    volumes:
+      - /run/dbus:/run/dbus:ro
+    environment:
+      # Leave THINGY_NAME empty to auto-discover any nearby Nordic Thingy:52
+      THINGY_NAME: ""
+      # Optional Home Assistant area (e.g., "Office", "Living Room")
+      THINGY_AREA: ""
+      # MQTT broker connection (adjust to your Home Assistant / Mosquitto host)
+      MQTT_BROKER: "tcp://localhost:1883"
+      MQTT_USER: ""
+      MQTT_PASS: ""
+      # Enable all Thingy:52 sensors by default (use e.g. "all,-microphone" to exclude any)
+      THINGY_SENSORS: "all"
+      THINGY_MIN_INTERVAL: "1s"
+      THINGY_RETAIN_STATE: "true"
+      HA_DISCOVERY_PREFIX: "homeassistant"
