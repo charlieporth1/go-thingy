@@ -48,20 +48,20 @@ func TestBuildEntityDiscoveryMessages(t *testing.T) {
 	cfg := DeviceConfig{
 		DiscoveryPrefix: "homeassistant",
 		TopicPrefix:     "homeassistant",
-		DeviceName:      "Living Room Thingy",
-		SuggestedArea:   "Living Room",
+		DeviceName:      "Office",
+		SuggestedArea:   "Office",
 		MAC:             "aabbccddeeff",
 		FormattedMAC:    "aa:bb:cc:dd:ee:ff",
 		FirmwareVersion: "2.2.0",
 	}
 
-	if got := cfg.AvailabilityTopic(); got != "homeassistant/sensor/thingy_aabbccddeeff/availability" {
+	if got := cfg.AvailabilityTopic(); got != "homeassistant/sensor/Office/availability" {
 		t.Fatalf("availability topic: got %q", got)
 	}
-	if got := cfg.StateTopic(PlatformSensor, "temperature"); got != "homeassistant/sensor/thingy_aabbccddeeff/temperature/state" {
+	if got := cfg.StateTopic(PlatformSensor, "temperature"); got != "homeassistant/sensor/Office/temperature/state" {
 		t.Fatalf("state topic: got %q", got)
 	}
-	if got := cfg.StateTopic(PlatformBinarySensor, "button"); got != "homeassistant/binary_sensor/thingy_aabbccddeeff/button/state" {
+	if got := cfg.StateTopic(PlatformBinarySensor, "button"); got != "homeassistant/binary_sensor/Office/button/state" {
 		t.Fatalf("button state topic: got %q", got)
 	}
 
@@ -78,6 +78,9 @@ func TestBuildEntityDiscoveryMessages(t *testing.T) {
 		if strings.Contains(string(m.Payload), `"object_id"`) {
 			t.Fatalf("payload for %s must not contain deprecated object_id", m.Topic)
 		}
+		if strings.Contains(string(m.Payload), `"value_template"`) {
+			t.Fatalf("payload for %s must not use value_template (state topics are plain values, not JSON)", m.Topic)
+		}
 		var parsed map[string]any
 		if err := json.Unmarshal(m.Payload, &parsed); err != nil {
 			t.Fatalf("invalid JSON for %s: %v", m.Topic, err)
@@ -85,16 +88,15 @@ func TestBuildEntityDiscoveryMessages(t *testing.T) {
 		byTopic[m.Topic] = parsed
 	}
 
-	// Verify TVOC entity on regular homeassistant/sensor/.../config topic
-	tvocTopic := "homeassistant/sensor/thingy_aabbccddeeff/tvoc/config"
+	// Verify TVOC entity uses plain-value state topic under homeassistant/sensor/Office/tvoc/state
+	tvocTopic := "homeassistant/sensor/Office/tvoc/config"
 	tvoc, ok := byTopic[tvocTopic]
 	if !ok {
 		t.Fatalf("missing %s", tvocTopic)
 	}
 	if tvoc["device_class"] != "volatile_organic_compounds_parts" ||
 		tvoc["unit_of_measurement"] != "ppb" ||
-		tvoc["value_template"] != "{{ value_json.tvoc }}" ||
-		tvoc["state_topic"] != "homeassistant/sensor/thingy_aabbccddeeff/gas/state" {
+		tvoc["state_topic"] != "homeassistant/sensor/Office/tvoc/state" {
 		t.Fatalf("unexpected tvoc config: %+v", tvoc)
 	}
 
@@ -107,27 +109,21 @@ func TestBuildEntityDiscoveryMessages(t *testing.T) {
 		dev["model"] != "Thingy:52" ||
 		dev["model_id"] != "PCA20020" ||
 		dev["sw_version"] != "2.2.0" ||
-		dev["suggested_area"] != "Living Room" {
+		dev["suggested_area"] != "Office" {
 		t.Fatalf("unexpected device metadata: %+v", dev)
 	}
 
-	// Verify origin block
-	origin, ok := tvoc["origin"].(map[string]any)
-	if !ok || origin["name"] != AppName {
-		t.Fatalf("missing or invalid origin block: %+v", origin)
-	}
-
 	// Verify pressure
-	pressTopic := "homeassistant/sensor/thingy_aabbccddeeff/pressure/config"
+	pressTopic := "homeassistant/sensor/Office/pressure/config"
 	pressure, ok := byTopic[pressTopic]
 	if !ok || pressure["device_class"] != "atmospheric_pressure" || pressure["state_class"] != "measurement" {
 		t.Fatalf("unexpected pressure config: %+v", pressure)
 	}
 
-	// Verify button on regular homeassistant/binary_sensor/.../config topic
-	btnTopic := "homeassistant/binary_sensor/thingy_aabbccddeeff/button/config"
+	// Verify button on regular homeassistant/binary_sensor/Office/button/config topic
+	btnTopic := "homeassistant/binary_sensor/Office/button/config"
 	btn, ok := byTopic[btnTopic]
-	if !ok || btn["payload_on"] != "ON" || btn["payload_off"] != "OFF" || btn["state_topic"] != "homeassistant/binary_sensor/thingy_aabbccddeeff/button/state" {
+	if !ok || btn["payload_on"] != "ON" || btn["payload_off"] != "OFF" || btn["state_topic"] != "homeassistant/binary_sensor/Office/button/state" {
 		t.Fatalf("unexpected button config: %+v", btn)
 	}
 

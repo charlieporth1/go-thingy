@@ -2,11 +2,9 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"flag"
 	"fmt"
 	"log"
-	"math"
 	"os"
 	"os/signal"
 	"strconv"
@@ -66,7 +64,7 @@ var (
 	clientID        = flag.String("client-id", envString("MQTT_CLIENT_ID", ""), "MQTT client ID (defaults to go-thingy-<node_id>)")
 	discoveryPrefix = flag.String("discovery-prefix", envString("HA_DISCOVERY_PREFIX", "homeassistant"), "Home Assistant MQTT discovery prefix")
 	topicPrefix     = flag.String("topic-prefix", envString("MQTT_TOPIC_PREFIX", "homeassistant"), "base MQTT topic prefix for state and availability")
-	haStatusTopic   = flag.String("ha-status-topic", envString("HA_STATUS_TOPIC", "homeassistant/status"), "Home Assistant birth/LWT topic for discovery re-publishing")
+	haStatusTopic   = flag.String("ha-status-topic", envString("HA_STATUS_TOPIC", "homeassistant/status"), "Home Assistant birth/LWT topic for config re-publishing")
 	sensorsFlag     = flag.String("sensors", envString("THINGY_SENSORS", "all"), "comma-separated sensors or groups to enable (all, environment, battery, ui, motion, sound, or individual names; prefix with - to exclude)")
 	minInterval     = flag.Duration("min-interval", envDuration("THINGY_MIN_INTERVAL", time.Second), "minimum publish interval for high-frequency motion and sound sensors")
 	retainState     = flag.Bool("retain-state", envBool("THINGY_RETAIN_STATE", true), "retain MQTT state messages so Home Assistant restores values immediately on restart")
@@ -145,18 +143,8 @@ func (th *throttler) allow(key string) bool {
 	return true
 }
 
-func roundTo(val float32, decimals int) float64 {
-	pow := math.Pow(10, float64(decimals))
-	return math.Round(float64(val)*pow) / pow
-}
-
-func publishJSON(client mqtt.Client, topic string, retained bool, payload any) {
-	data, err := json.Marshal(payload)
-	if err != nil {
-		log.Printf("failed to marshal JSON for %s: %v", topic, err)
-		return
-	}
-	client.Publish(topic, 0, retained, data)
+func publishPlain(client mqtt.Client, topic string, retained bool, value string) {
+	client.Publish(topic, 0, retained, value)
 }
 
 func connectMQTT(cfg ha.DeviceConfig, state *bridgeState) (mqtt.Client, error) {
@@ -184,7 +172,7 @@ func connectMQTT(cfg ha.DeviceConfig, state *bridgeState) (mqtt.Client, error) {
 		if *haStatusTopic != "" {
 			tok := c.Subscribe(*haStatusTopic, 1, func(cl mqtt.Client, msg mqtt.Message) {
 				if string(msg.Payload()) == ha.PayloadOnline {
-					log.Printf("Home Assistant birth message received on %s; re-publishing discovery", *haStatusTopic)
+					log.Printf("Home Assistant birth message received on %s; re-publishing configs", *haStatusTopic)
 					state.publishDiscoveryAndAvailability(cl)
 				}
 			})
@@ -271,14 +259,21 @@ func runSession(ctx context.Context, t *thingy.Thingy, mqttClient mqtt.Client, c
 	th := newThrottler(*minInterval)
 	retain := *retainState
 
+	pubSensor := func(key, value string) {
+		publishPlain(mqttClient, cfg.StateTopic(ha.PlatformSensor, key), retain, value)
+	}
+	pubBinary := func(key, value string) {
+		publishPlain(mqttClient, cfg.StateTopic(ha.PlatformBinarySensor, key), retain, value)
+	}
+
 	// Publish initial readings where readable so HA entities aren't unknown on startup.
 	if enabled[ha.SensorBattery] {
 		if level, err := t.ReadBatteryLevel(); err == nil {
-			publishJSON(mqttClient, cfg.StateTopic(ha.PlatformSensor, "battery"), retain, map[string]any{"battery": level})
+			pubSensor("battery", strconv.FormatUint(uint64(level), 10))
 		}
 	}
 	if enabled[ha.SensorButton] {
-		publishJSON(mqttClient, cfg.StateTopic(ha.PlatformBinarySensor, "button"), retain, map[string]any{"button": "OFF"})
+		pubBinary("button", "OFF")
 	}
 
 	for {
@@ -294,91 +289,71 @@ func runSession(ctx context.Context, t *thingy.Thingy, mqttClient mqtt.Client, c
 			if !ok {
 				return
 			}
-			publishJSON(mqttClient, cfg.StateTopic(ha.PlatformSensor, "temperature"), retain, map[string]any{
-				"temperature": roundTo(temp, 2),
-			})
+			pubSensor("temperature", fmt.Sprintf("%.2f", temp))
 
 		case press, ok := <-t.PressNotif:
 			if !ok {
 				return
 			}
-			publishJSON(mqttClient, cfg.StateTopic(ha.PlatformSensor, "pressure"), retain, map[string]any{
-				"pressure": roundTo(press, 2),
-			})
+			pubSensor("pressure", fmt.Sprintf("%.2f", press))
 
 		case humid, ok := <-t.HumidNotif:
 			if !ok {
 				return
 			}
-			publishJSON(mqttClient, cfg.StateTopic(ha.PlatformSensor, "humidity"), retain, map[string]any{
-				"humidity": humid,
-			})
+			pubSensor("humidity", strconv.FormatUint(uint64(humid), 10))
 
 		case gas, ok := <-t.GasNotif:
 			if !ok {
 				return
 			}
-			publishJSON(mqttClient, cfg.StateTopic(ha.PlatformSensor, "gas"), retain, map[string]any{
-				"eco2": gas.ECO2,
-				"tvoc": gas.TVOC,
-			})
+			pubSensor("eco2", strconv.FormatUint(uint64(gas.ECO2), 10))
+			pubSensor("tvoc", strconv.FormatUint(uint64(gas.TVOC), 10))
 
 		case color, ok := <-t.ColorNotif:
 			if !ok {
 				return
 			}
-			publishJSON(mqttClient, cfg.StateTopic(ha.PlatformSensor, "color"), retain, map[string]any{
-				"red":   color.Red,
-				"green": color.Green,
-				"blue":  color.Blue,
-				"clear": color.Clear,
-			})
+			pubSensor("color_red", strconv.FormatUint(uint64(color.Red), 10))
+			pubSensor("color_green", strconv.FormatUint(uint64(color.Green), 10))
+			pubSensor("color_blue", strconv.FormatUint(uint64(color.Blue), 10))
+			pubSensor("color_clear", strconv.FormatUint(uint64(color.Clear), 10))
 
 		case battery, ok := <-t.BatteryNotif:
 			if !ok {
 				return
 			}
-			publishJSON(mqttClient, cfg.StateTopic(ha.PlatformSensor, "battery"), retain, map[string]any{
-				"battery": battery,
-			})
+			pubSensor("battery", strconv.FormatUint(uint64(battery), 10))
 
 		case pressed, ok := <-t.BtnNotif:
 			if !ok {
 				return
 			}
-			state := "OFF"
 			if pressed {
-				state = "ON"
+				pubBinary("button", "ON")
+			} else {
+				pubBinary("button", "OFF")
 			}
-			publishJSON(mqttClient, cfg.StateTopic(ha.PlatformBinarySensor, "button"), retain, map[string]any{
-				"button": state,
-			})
 
 		case tap, ok := <-t.TapNotif:
 			if !ok {
 				return
 			}
-			publishJSON(mqttClient, cfg.StateTopic(ha.PlatformSensor, "tap"), retain, map[string]any{
-				"direction": tap.Direction.String(),
-				"count":     tap.Count,
-			})
+			pubSensor("tap_direction", tap.Direction.String())
+			pubSensor("tap_count", strconv.FormatUint(uint64(tap.Count), 10))
 
 		case ori, ok := <-t.OrientationNotif:
 			if !ok {
 				return
 			}
-			publishJSON(mqttClient, cfg.StateTopic(ha.PlatformSensor, "orientation"), retain, map[string]any{
-				"orientation": ori.String(),
-			})
+			pubSensor("orientation", ori.String())
 
 		case steps, ok := <-t.StepCounterNotif:
 			if !ok {
 				return
 			}
-			publishJSON(mqttClient, cfg.StateTopic(ha.PlatformSensor, "step_counter"), retain, map[string]any{
-				"steps":   steps.Steps,
-				"time_ms": steps.TimeMs,
-			})
+			pubSensor("steps", strconv.FormatUint(uint64(steps.Steps), 10))
+			pubSensor("step_time", strconv.FormatUint(uint64(steps.TimeMs), 10))
 
 		case heading, ok := <-t.HeadingNotif:
 			if !ok {
@@ -387,9 +362,7 @@ func runSession(ctx context.Context, t *thingy.Thingy, mqttClient mqtt.Client, c
 			if !th.allow("heading") {
 				continue
 			}
-			publishJSON(mqttClient, cfg.StateTopic(ha.PlatformSensor, "heading"), retain, map[string]any{
-				"heading": roundTo(heading, 1),
-			})
+			pubSensor("heading", fmt.Sprintf("%.1f", heading))
 
 		case euler, ok := <-t.EulerNotif:
 			if !ok {
@@ -398,11 +371,9 @@ func runSession(ctx context.Context, t *thingy.Thingy, mqttClient mqtt.Client, c
 			if !th.allow("euler") {
 				continue
 			}
-			publishJSON(mqttClient, cfg.StateTopic(ha.PlatformSensor, "euler"), retain, map[string]any{
-				"roll":  roundTo(euler.Roll, 2),
-				"pitch": roundTo(euler.Pitch, 2),
-				"yaw":   roundTo(euler.Yaw, 2),
-			})
+			pubSensor("euler_roll", fmt.Sprintf("%.2f", euler.Roll))
+			pubSensor("euler_pitch", fmt.Sprintf("%.2f", euler.Pitch))
+			pubSensor("euler_yaw", fmt.Sprintf("%.2f", euler.Yaw))
 
 		case grav, ok := <-t.GravityNotif:
 			if !ok {
@@ -411,11 +382,9 @@ func runSession(ctx context.Context, t *thingy.Thingy, mqttClient mqtt.Client, c
 			if !th.allow("gravity") {
 				continue
 			}
-			publishJSON(mqttClient, cfg.StateTopic(ha.PlatformSensor, "gravity"), retain, map[string]any{
-				"x": roundTo(grav.X, 3),
-				"y": roundTo(grav.Y, 3),
-				"z": roundTo(grav.Z, 3),
-			})
+			pubSensor("gravity_x", fmt.Sprintf("%.3f", grav.X))
+			pubSensor("gravity_y", fmt.Sprintf("%.3f", grav.Y))
+			pubSensor("gravity_z", fmt.Sprintf("%.3f", grav.Z))
 
 		case raw, ok := <-t.RawMotionNotif:
 			if !ok {
@@ -424,17 +393,15 @@ func runSession(ctx context.Context, t *thingy.Thingy, mqttClient mqtt.Client, c
 			if !th.allow("raw") {
 				continue
 			}
-			publishJSON(mqttClient, cfg.StateTopic(ha.PlatformSensor, "raw"), retain, map[string]any{
-				"accel_x":   roundTo(raw.Accelerometer.X, 3),
-				"accel_y":   roundTo(raw.Accelerometer.Y, 3),
-				"accel_z":   roundTo(raw.Accelerometer.Z, 3),
-				"gyro_x":    roundTo(raw.Gyroscope.X, 2),
-				"gyro_y":    roundTo(raw.Gyroscope.Y, 2),
-				"gyro_z":    roundTo(raw.Gyroscope.Z, 2),
-				"compass_x": roundTo(raw.Compass.X, 2),
-				"compass_y": roundTo(raw.Compass.Y, 2),
-				"compass_z": roundTo(raw.Compass.Z, 2),
-			})
+			pubSensor("accel_x", fmt.Sprintf("%.3f", raw.Accelerometer.X))
+			pubSensor("accel_y", fmt.Sprintf("%.3f", raw.Accelerometer.Y))
+			pubSensor("accel_z", fmt.Sprintf("%.3f", raw.Accelerometer.Z))
+			pubSensor("gyro_x", fmt.Sprintf("%.2f", raw.Gyroscope.X))
+			pubSensor("gyro_y", fmt.Sprintf("%.2f", raw.Gyroscope.Y))
+			pubSensor("gyro_z", fmt.Sprintf("%.2f", raw.Gyroscope.Z))
+			pubSensor("compass_x", fmt.Sprintf("%.2f", raw.Compass.X))
+			pubSensor("compass_y", fmt.Sprintf("%.2f", raw.Compass.Y))
+			pubSensor("compass_z", fmt.Sprintf("%.2f", raw.Compass.Z))
 
 		case quat, ok := <-t.QuaternionNotif:
 			if !ok {
@@ -443,12 +410,10 @@ func runSession(ctx context.Context, t *thingy.Thingy, mqttClient mqtt.Client, c
 			if !th.allow("quaternion") {
 				continue
 			}
-			publishJSON(mqttClient, cfg.StateTopic(ha.PlatformSensor, "quaternion"), retain, map[string]any{
-				"w": roundTo(quat.W, 4),
-				"x": roundTo(quat.X, 4),
-				"y": roundTo(quat.Y, 4),
-				"z": roundTo(quat.Z, 4),
-			})
+			pubSensor("quaternion_w", fmt.Sprintf("%.4f", quat.W))
+			pubSensor("quaternion_x", fmt.Sprintf("%.4f", quat.X))
+			pubSensor("quaternion_y", fmt.Sprintf("%.4f", quat.Y))
+			pubSensor("quaternion_z", fmt.Sprintf("%.4f", quat.Z))
 
 		case mat, ok := <-t.RotationMatrixNotif:
 			if !ok {
@@ -457,22 +422,17 @@ func runSession(ctx context.Context, t *thingy.Thingy, mqttClient mqtt.Client, c
 			if !th.allow("rotation_matrix") {
 				continue
 			}
-			vals := make([]float64, 9)
+			parts := make([]string, 9)
 			for i, v := range mat.Values {
-				vals[i] = roundTo(v, 4)
+				parts[i] = fmt.Sprintf("%.4f", v)
 			}
-			publishJSON(mqttClient, cfg.StateTopic(ha.PlatformSensor, "rotation_matrix"), retain, map[string]any{
-				"summary": fmt.Sprintf("[%.2f, %.2f, %.2f]", vals[0], vals[4], vals[8]),
-				"matrix":  vals,
-			})
+			pubSensor("rotation_matrix", strings.Join(parts, ","))
 
 		case status, ok := <-t.SpeakerStatusNotif:
 			if !ok {
 				return
 			}
-			publishJSON(mqttClient, cfg.StateTopic(ha.PlatformSensor, "speaker_status"), retain, map[string]any{
-				"status": status.String(),
-			})
+			pubSensor("speaker_status", status.String())
 
 		case mic, ok := <-t.MicNotif:
 			if !ok {
@@ -481,9 +441,7 @@ func runSession(ctx context.Context, t *thingy.Thingy, mqttClient mqtt.Client, c
 			if !th.allow("microphone") {
 				continue
 			}
-			publishJSON(mqttClient, cfg.StateTopic(ha.PlatformSensor, "microphone"), retain, map[string]any{
-				"level": roundTo(mic.Level, 1),
-			})
+			pubSensor("microphone_level", fmt.Sprintf("%.1f", mic.Level))
 		}
 	}
 }

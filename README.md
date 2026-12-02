@@ -61,11 +61,11 @@ Every CLI flag can also be configured via its corresponding environment variable
 
 ## Home Assistant Integration
 
-`go-thingy` uses regular Home Assistant per-entity MQTT topics instead of the `homeassistant/device/...` discovery format:
+`go-thingy` uses standard `homeassistant/*` MQTT topics with **plain raw values** (no JSON payloads on state topics, no `value_template`):
 
-- Entity config topics: `homeassistant/sensor/<node_id>/<entity>/config` and `homeassistant/binary_sensor/<node_id>/button/config`
-- Entity state topics: `homeassistant/sensor/<node_id>/<sensor>/state` and `homeassistant/binary_sensor/<node_id>/button/state`
-- Availability topic: `homeassistant/sensor/<node_id>/availability`
+- Entity config topics: `homeassistant/sensor/<device_name>/<entity>/config` and `homeassistant/binary_sensor/<device_name>/button/config`
+- Entity state topics (plain values): `homeassistant/sensor/<device_name>/<entity>/state` (e.g., `23.45`, `1013.25`, `55`) and `homeassistant/binary_sensor/<device_name>/button/state` (`ON` / `OFF`)
+- Availability topic: `homeassistant/sensor/<device_name>/availability` (`online` / `offline`)
 - Explicit device metadata on each entity: `manufacturer: "Nordic Semiconductor"`, `model: "Thingy:52"`, `model_id: "PCA20020"`, `sw_version`, `connections`, and optional `suggested_area` (no deprecated `object_id` keys).
 - MQTT Last Will and Testament (LWT), online/offline availability tracking, and retained sensor states.
 - Automatic config re-publishing when Home Assistant restarts (`homeassistant/status` birth message).

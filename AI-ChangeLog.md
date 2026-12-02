@@ -113,3 +113,16 @@ All notable changes made to modernize `go-thingy` for full Nordic Thingy:52 sens
 - **Tests & Documentation (`ha/discovery_test.go`, `README.md`, `addon/`)**:
   - Updated unit tests to verify per-entity `homeassistant/sensor/...` and `homeassistant/binary_sensor/...` topics and assert no `/device/` discovery topic is emitted.
   - Updated `README.md`, `addon/config.yaml`, and `addon/DOCS.md`.
+
+## [2.3.0] - 2026-12-02
+
+### Changed
+- **Plain Non-JSON State Payloads on Classic `homeassistant/*` Topics (`ha/discovery.go`, `main.go`)**:
+  - Removed JSON wrapping from all sensor state publishes and removed `value_template` / `json_attributes_topic` from entity configs. Every sensor now publishes its raw value directly as a plain string (e.g., `23.45`, `1013.25`, `55`, `ON`/`OFF`, `portrait`) to its own topic:
+    - `homeassistant/sensor/<device_name>/<entity>/state`
+    - `homeassistant/binary_sensor/<device_name>/button/state`
+    - `homeassistant/sensor/<device_name>/availability`
+  - Restored classic device-name topic segments (`DeviceSlug()`, e.g., `homeassistant/sensor/Office/temperature/config` and `homeassistant/sensor/Office/temperature/state`) matching the original `go-thingy` topic layout while keeping hardware MAC-based `unique_id` and `device.identifiers`.
+- **Tests & Documentation (`ha/discovery_test.go`, `README.md`, `addon/config.yaml`)**:
+  - Updated unit tests to verify classic `homeassistant/sensor/<device_name>/<entity>/state` topics and assert no `value_template` is emitted.
+  - Updated `README.md` and bumped add-on version to `2.3.0`.
