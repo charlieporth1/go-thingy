@@ -1,6 +1,6 @@
 # Go Thingy:52 Home Assistant Add-on
 
-Connects your **Nordic Thingy:52** over Bluetooth LE and automatically exposes all of its sensors to Home Assistant using **MQTT Device-Based Discovery**.
+Connects your **Nordic Thingy:52** over Bluetooth LE and automatically exposes all of its sensors to Home Assistant using regular `homeassistant/sensor/...` and `homeassistant/binary_sensor/...` MQTT topics.
 
 ## Plug-and-Play Setup
 

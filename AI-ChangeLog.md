@@ -98,3 +98,18 @@ All notable changes made to modernize `go-thingy` for full Nordic Thingy:52 sens
 ### Tests & Documentation
 - Added `TestIsThingyAdvertisement` in `thingy/thingy_test.go` and updated `TestBuildDeviceDiscoveryPayload` in `ha/discovery_test.go` to verify `model: "Thingy:52"`, `model_id: "PCA20020"`, and `suggested_area`.
 - Updated `README.md` with Plug-and-Play Quick Start guides for the Home Assistant Add-on, Docker Compose, and Systemd.
+
+## [2.2.0] - 2026-12-02
+
+### Changed
+- **Switched from `homeassistant/device/...` Discovery to Regular Home Assistant MQTT Topics (`ha/discovery.go`, `main.go`)**:
+  - Replaced unified `homeassistant/device/<node_id>/config` (`cmps`) discovery with regular per-entity Home Assistant topics:
+    - Sensor config: `homeassistant/sensor/<node_id>/<entity>/config`
+    - Binary sensor config: `homeassistant/binary_sensor/<node_id>/button/config`
+    - State topics: `homeassistant/sensor/<node_id>/<sensor>/state` and `homeassistant/binary_sensor/<node_id>/button/state`
+    - Availability topic: `homeassistant/sensor/<node_id>/availability`
+  - Changed default `--topic-prefix` from `"go-thingy"` to `"homeassistant"` so all config, state, and availability messages stay under the standard `homeassistant/` topic tree.
+  - Preserved all modern Home Assistant compatibility: full readable JSON keys, `"model": "Thingy:52"`, `"model_id": "PCA20020"`, `origin`, `state_class`, `device_class`, retained configs/states, LWT availability, HA birth re-publishing, and no deprecated `object_id`.
+- **Tests & Documentation (`ha/discovery_test.go`, `README.md`, `addon/`)**:
+  - Updated unit tests to verify per-entity `homeassistant/sensor/...` and `homeassistant/binary_sensor/...` topics and assert no `/device/` discovery topic is emitted.
+  - Updated `README.md`, `addon/config.yaml`, and `addon/DOCS.md`.

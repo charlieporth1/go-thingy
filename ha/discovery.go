@@ -3,18 +3,22 @@ package ha
 import (
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 )
 
 const (
 	AppName       = "go-thingy"
-	AppVersion    = "2.1.0"
+	AppVersion    = "2.2.0"
 	AppURL        = "https://github.com/matst80/go-thingy"
 	DeviceModel   = "Thingy:52"
 	DeviceModelID = "PCA20020"
 
 	PayloadOnline  = "online"
 	PayloadOffline = "offline"
+
+	PlatformSensor       = "sensor"
+	PlatformBinarySensor = "binary_sensor"
 )
 
 // Sensor keys supported by go-thingy.
@@ -141,7 +145,7 @@ func ParseSensorSelection(spec string) (map[string]bool, error) {
 	return selected, nil
 }
 
-// SanitizeID converts an arbitrary string into a Home Assistant MQTT discovery-safe slug
+// SanitizeID converts an arbitrary string into a Home Assistant MQTT-safe slug
 // containing only ASCII alphanumeric characters, underscores, and hyphens.
 func SanitizeID(s string) string {
 	s = strings.ToLower(strings.TrimSpace(s))
@@ -161,7 +165,7 @@ func SanitizeID(s string) string {
 	return res
 }
 
-// DeviceConfig holds metadata for building Home Assistant MQTT Device-Based Discovery payloads.
+// DeviceConfig holds metadata for building Home Assistant MQTT topic paths and payloads.
 type DeviceConfig struct {
 	DiscoveryPrefix string
 	TopicPrefix     string
@@ -172,37 +176,49 @@ type DeviceConfig struct {
 	FirmwareVersion string
 }
 
-// NodeID returns the Home Assistant discovery node identifier for this Thingy:52.
+func (c DeviceConfig) discoveryPrefix() string {
+	prefix := strings.Trim(c.DiscoveryPrefix, "/")
+	if prefix == "" {
+		return "homeassistant"
+	}
+	return prefix
+}
+
+func (c DeviceConfig) topicPrefix() string {
+	prefix := strings.Trim(c.TopicPrefix, "/")
+	if prefix == "" {
+		return c.discoveryPrefix()
+	}
+	return prefix
+}
+
+// NodeID returns the Home Assistant node identifier for this Thingy:52.
 func (c DeviceConfig) NodeID() string {
 	return "thingy_" + SanitizeID(c.MAC)
 }
 
-// DiscoveryTopic returns the Home Assistant Device-Based Discovery config topic.
-// Format: <discovery_prefix>/device/<node_id>/config
-func (c DeviceConfig) DiscoveryTopic() string {
-	prefix := strings.Trim(c.DiscoveryPrefix, "/")
-	if prefix == "" {
-		prefix = "homeassistant"
-	}
-	return fmt.Sprintf("%s/device/%s/config", prefix, c.NodeID())
+// EntityDiscoveryTopic returns the regular Home Assistant per-entity config topic:
+// <discovery_prefix>/<platform>/<node_id>/<entity_key>/config
+func (c DeviceConfig) EntityDiscoveryTopic(platform, entityKey string) string {
+	return fmt.Sprintf("%s/%s/%s/%s/config", c.discoveryPrefix(), platform, c.NodeID(), SanitizeID(entityKey))
 }
 
-// AvailabilityTopic returns the MQTT availability topic for this Thingy:52.
+// AvailabilityTopic returns the MQTT availability topic under the regular Home Assistant topic prefix:
+// <topic_prefix>/sensor/<node_id>/availability
 func (c DeviceConfig) AvailabilityTopic() string {
-	prefix := strings.Trim(c.TopicPrefix, "/")
-	if prefix == "" {
-		prefix = "go-thingy"
-	}
-	return fmt.Sprintf("%s/%s/availability", prefix, c.NodeID())
+	return fmt.Sprintf("%s/%s/%s/availability", c.topicPrefix(), PlatformSensor, c.NodeID())
 }
 
-// StateTopic returns the MQTT state topic for a given sensor/characteristic key.
-func (c DeviceConfig) StateTopic(key string) string {
-	prefix := strings.Trim(c.TopicPrefix, "/")
-	if prefix == "" {
-		prefix = "go-thingy"
-	}
-	return fmt.Sprintf("%s/%s/state/%s", prefix, c.NodeID(), SanitizeID(key))
+// StateTopic returns the MQTT state topic for a given sensor/characteristic under the regular Home Assistant topic prefix:
+// <topic_prefix>/<platform>/<node_id>/<key>/state
+func (c DeviceConfig) StateTopic(platform, key string) string {
+	return fmt.Sprintf("%s/%s/%s/%s/state", c.topicPrefix(), platform, c.NodeID(), SanitizeID(key))
+}
+
+// DiscoveryMessage represents a single per-entity Home Assistant MQTT config message.
+type DiscoveryMessage struct {
+	Topic   string
+	Payload []byte
 }
 
 type deviceBlock struct {
@@ -218,44 +234,39 @@ type deviceBlock struct {
 
 type originBlock struct {
 	Name       string `json:"name"`
-	SWVersion  string `json:"sw,omitempty"`
-	SupportURL string `json:"url,omitempty"`
+	SWVersion  string `json:"sw_version,omitempty"`
+	SupportURL string `json:"support_url,omitempty"`
 }
 
-type component struct {
-	Platform                  string   `json:"p"`
-	Name                      string   `json:"name"`
-	UniqueID                  string   `json:"uniq_id"`
-	StateTopic                string   `json:"stat_t"`
-	ValueTemplate             string   `json:"val_tpl"`
-	JSONAttributesTopic       string   `json:"json_attr_t,omitempty"`
-	DeviceClass               string   `json:"dev_cla,omitempty"`
-	StateClass                string   `json:"stat_cla,omitempty"`
-	UnitOfMeasurement         string   `json:"unit_of_meas,omitempty"`
-	EntityCategory            string   `json:"ent_cat,omitempty"`
-	Icon                      string   `json:"ic,omitempty"`
-	Options                   []string `json:"ops,omitempty"`
-	PayloadOn                 string   `json:"pl_on,omitempty"`
-	PayloadOff                string   `json:"pl_off,omitempty"`
-	SuggestedDisplayPrecision *int     `json:"suggested_display_precision,omitempty"`
-}
-
-type deviceDiscoveryPayload struct {
-	Device              deviceBlock          `json:"dev"`
-	Origin              originBlock          `json:"o"`
-	AvailabilityTopic   string               `json:"avty_t"`
-	PayloadAvailable    string               `json:"pl_avail"`
-	PayloadNotAvailable string               `json:"pl_not_avail"`
-	Components          map[string]component `json:"cmps"`
+type entityPayload struct {
+	Name                      string      `json:"name"`
+	UniqueID                  string      `json:"unique_id"`
+	StateTopic                string      `json:"state_topic"`
+	ValueTemplate             string      `json:"value_template"`
+	JSONAttributesTopic       string      `json:"json_attributes_topic,omitempty"`
+	DeviceClass               string      `json:"device_class,omitempty"`
+	StateClass                string      `json:"state_class,omitempty"`
+	UnitOfMeasurement         string      `json:"unit_of_measurement,omitempty"`
+	EntityCategory            string      `json:"entity_category,omitempty"`
+	Icon                      string      `json:"icon,omitempty"`
+	Options                   []string    `json:"options,omitempty"`
+	PayloadOn                 string      `json:"payload_on,omitempty"`
+	PayloadOff                string      `json:"payload_off,omitempty"`
+	SuggestedDisplayPrecision *int        `json:"suggested_display_precision,omitempty"`
+	AvailabilityTopic         string      `json:"availability_topic"`
+	PayloadAvailable          string      `json:"payload_available"`
+	PayloadNotAvailable       string      `json:"payload_not_available"`
+	Device                    deviceBlock `json:"device"`
+	Origin                    originBlock `json:"origin"`
 }
 
 func intPtr(v int) *int {
 	return &v
 }
 
-// BuildDeviceDiscoveryPayload builds the Home Assistant 2025/2026+ Device-Based MQTT Discovery JSON payload
-// containing all enabled Thingy:52 sensors.
-func BuildDeviceDiscoveryPayload(cfg DeviceConfig, enabled map[string]bool) ([]byte, error) {
+// BuildEntityDiscoveryMessages builds regular per-entity Home Assistant MQTT discovery messages
+// on <discovery_prefix>/<platform>/<node_id>/<entity>/config for all enabled Thingy:52 sensors.
+func BuildEntityDiscoveryMessages(cfg DeviceConfig, enabled map[string]bool) ([]DiscoveryMessage, error) {
 	nodeID := cfg.NodeID()
 	uid := func(key string) string {
 		return fmt.Sprintf("%s_%s", nodeID, key)
@@ -274,221 +285,229 @@ func BuildDeviceDiscoveryPayload(cfg DeviceConfig, enabled map[string]bool) ([]b
 		dev.Connections = [][]string{{"mac", cfg.FormattedMAC}}
 	}
 
-	cmps := make(map[string]component)
+	origin := originBlock{
+		Name:       AppName,
+		SWVersion:  AppVersion,
+		SupportURL: AppURL,
+	}
+
+	availTopic := cfg.AvailabilityTopic()
+
+	var msgs []DiscoveryMessage
+	add := func(platform, key string, p entityPayload) error {
+		p.UniqueID = uid(key)
+		p.AvailabilityTopic = availTopic
+		p.PayloadAvailable = PayloadOnline
+		p.PayloadNotAvailable = PayloadOffline
+		p.Device = dev
+		p.Origin = origin
+
+		raw, err := json.Marshal(p)
+		if err != nil {
+			return fmt.Errorf("marshal %s/%s: %w", platform, key, err)
+		}
+		msgs = append(msgs, DiscoveryMessage{
+			Topic:   cfg.EntityDiscoveryTopic(platform, key),
+			Payload: raw,
+		})
+		return nil
+	}
 
 	// --- Environment Service ---
 	if enabled[SensorTemperature] {
-		cmps["temperature"] = component{
-			Platform:                  "sensor",
+		if err := add(PlatformSensor, "temperature", entityPayload{
 			Name:                      "Temperature",
-			UniqueID:                  uid("temperature"),
-			StateTopic:                cfg.StateTopic("temperature"),
+			StateTopic:                cfg.StateTopic(PlatformSensor, "temperature"),
 			ValueTemplate:             "{{ value_json.temperature }}",
 			DeviceClass:               "temperature",
 			StateClass:                "measurement",
 			UnitOfMeasurement:         "°C",
 			SuggestedDisplayPrecision: intPtr(2),
+		}); err != nil {
+			return nil, err
 		}
 	}
 
 	if enabled[SensorPressure] {
-		cmps["pressure"] = component{
-			Platform:                  "sensor",
+		if err := add(PlatformSensor, "pressure", entityPayload{
 			Name:                      "Pressure",
-			UniqueID:                  uid("pressure"),
-			StateTopic:                cfg.StateTopic("pressure"),
+			StateTopic:                cfg.StateTopic(PlatformSensor, "pressure"),
 			ValueTemplate:             "{{ value_json.pressure }}",
 			DeviceClass:               "atmospheric_pressure",
 			StateClass:                "measurement",
 			UnitOfMeasurement:         "hPa",
 			SuggestedDisplayPrecision: intPtr(2),
+		}); err != nil {
+			return nil, err
 		}
 	}
 
 	if enabled[SensorHumidity] {
-		cmps["humidity"] = component{
-			Platform:          "sensor",
+		if err := add(PlatformSensor, "humidity", entityPayload{
 			Name:              "Humidity",
-			UniqueID:          uid("humidity"),
-			StateTopic:        cfg.StateTopic("humidity"),
+			StateTopic:        cfg.StateTopic(PlatformSensor, "humidity"),
 			ValueTemplate:     "{{ value_json.humidity }}",
 			DeviceClass:       "humidity",
 			StateClass:        "measurement",
 			UnitOfMeasurement: "%",
+		}); err != nil {
+			return nil, err
 		}
 	}
 
 	if enabled[SensorGas] {
-		gasTopic := cfg.StateTopic("gas")
-		cmps["eco2"] = component{
-			Platform:          "sensor",
+		gasTopic := cfg.StateTopic(PlatformSensor, "gas")
+		if err := add(PlatformSensor, "eco2", entityPayload{
 			Name:              "eCO2",
-			UniqueID:          uid("eco2"),
 			StateTopic:        gasTopic,
 			ValueTemplate:     "{{ value_json.eco2 }}",
 			DeviceClass:       "carbon_dioxide",
 			StateClass:        "measurement",
 			UnitOfMeasurement: "ppm",
+		}); err != nil {
+			return nil, err
 		}
-		cmps["tvoc"] = component{
-			Platform:          "sensor",
+		if err := add(PlatformSensor, "tvoc", entityPayload{
 			Name:              "TVOC",
-			UniqueID:          uid("tvoc"),
 			StateTopic:        gasTopic,
 			ValueTemplate:     "{{ value_json.tvoc }}",
 			DeviceClass:       "volatile_organic_compounds_parts",
 			StateClass:        "measurement",
 			UnitOfMeasurement: "ppb",
+		}); err != nil {
+			return nil, err
 		}
 	}
 
 	if enabled[SensorColor] {
-		colorTopic := cfg.StateTopic("color")
-		cmps["color_red"] = component{
-			Platform:      "sensor",
-			Name:          "Color Red",
-			UniqueID:      uid("color_red"),
-			StateTopic:    colorTopic,
-			ValueTemplate: "{{ value_json.red }}",
-			StateClass:    "measurement",
-			Icon:          "mdi:palette",
-		}
-		cmps["color_green"] = component{
-			Platform:      "sensor",
-			Name:          "Color Green",
-			UniqueID:      uid("color_green"),
-			StateTopic:    colorTopic,
-			ValueTemplate: "{{ value_json.green }}",
-			StateClass:    "measurement",
-			Icon:          "mdi:palette",
-		}
-		cmps["color_blue"] = component{
-			Platform:      "sensor",
-			Name:          "Color Blue",
-			UniqueID:      uid("color_blue"),
-			StateTopic:    colorTopic,
-			ValueTemplate: "{{ value_json.blue }}",
-			StateClass:    "measurement",
-			Icon:          "mdi:palette",
-		}
-		cmps["color_clear"] = component{
-			Platform:      "sensor",
-			Name:          "Color Clear",
-			UniqueID:      uid("color_clear"),
-			StateTopic:    colorTopic,
-			ValueTemplate: "{{ value_json.clear }}",
-			StateClass:    "measurement",
-			Icon:          "mdi:brightness-6",
+		colorTopic := cfg.StateTopic(PlatformSensor, "color")
+		for _, ch := range []struct {
+			key, name, field, icon string
+		}{
+			{"color_red", "Color Red", "red", "mdi:palette"},
+			{"color_green", "Color Green", "green", "mdi:palette"},
+			{"color_blue", "Color Blue", "blue", "mdi:palette"},
+			{"color_clear", "Color Clear", "clear", "mdi:brightness-6"},
+		} {
+			if err := add(PlatformSensor, ch.key, entityPayload{
+				Name:          ch.name,
+				StateTopic:    colorTopic,
+				ValueTemplate: fmt.Sprintf("{{ value_json.%s }}", ch.field),
+				StateClass:    "measurement",
+				Icon:          ch.icon,
+			}); err != nil {
+				return nil, err
+			}
 		}
 	}
 
 	// --- Battery Service ---
 	if enabled[SensorBattery] {
-		cmps["battery"] = component{
-			Platform:          "sensor",
+		if err := add(PlatformSensor, "battery", entityPayload{
 			Name:              "Battery",
-			UniqueID:          uid("battery"),
-			StateTopic:        cfg.StateTopic("battery"),
+			StateTopic:        cfg.StateTopic(PlatformSensor, "battery"),
 			ValueTemplate:     "{{ value_json.battery }}",
 			DeviceClass:       "battery",
 			StateClass:        "measurement",
 			UnitOfMeasurement: "%",
 			EntityCategory:    "diagnostic",
+		}); err != nil {
+			return nil, err
 		}
 	}
 
 	// --- User Interface Service ---
 	if enabled[SensorButton] {
-		cmps["button"] = component{
-			Platform:      "binary_sensor",
+		if err := add(PlatformBinarySensor, "button", entityPayload{
 			Name:          "Button",
-			UniqueID:      uid("button"),
-			StateTopic:    cfg.StateTopic("button"),
+			StateTopic:    cfg.StateTopic(PlatformBinarySensor, "button"),
 			ValueTemplate: "{{ value_json.button }}",
 			PayloadOn:     "ON",
 			PayloadOff:    "OFF",
 			Icon:          "mdi:gesture-tap-button",
+		}); err != nil {
+			return nil, err
 		}
 	}
 
 	// --- Motion Service ---
 	if enabled[SensorTap] {
-		tapTopic := cfg.StateTopic("tap")
-		cmps["tap_direction"] = component{
-			Platform:      "sensor",
+		tapTopic := cfg.StateTopic(PlatformSensor, "tap")
+		if err := add(PlatformSensor, "tap_direction", entityPayload{
 			Name:          "Tap Direction",
-			UniqueID:      uid("tap_direction"),
 			StateTopic:    tapTopic,
 			ValueTemplate: "{{ value_json.direction }}",
 			DeviceClass:   "enum",
 			Options:       []string{"x_up", "x_down", "y_up", "y_down", "z_up", "z_down", "unknown"},
 			Icon:          "mdi:gesture-tap",
+		}); err != nil {
+			return nil, err
 		}
-		cmps["tap_count"] = component{
-			Platform:      "sensor",
+		if err := add(PlatformSensor, "tap_count", entityPayload{
 			Name:          "Tap Count",
-			UniqueID:      uid("tap_count"),
 			StateTopic:    tapTopic,
 			ValueTemplate: "{{ value_json.count }}",
 			StateClass:    "measurement",
 			Icon:          "mdi:counter",
+		}); err != nil {
+			return nil, err
 		}
 	}
 
 	if enabled[SensorOrientation] {
-		cmps["orientation"] = component{
-			Platform:      "sensor",
+		if err := add(PlatformSensor, "orientation", entityPayload{
 			Name:          "Orientation",
-			UniqueID:      uid("orientation"),
-			StateTopic:    cfg.StateTopic("orientation"),
+			StateTopic:    cfg.StateTopic(PlatformSensor, "orientation"),
 			ValueTemplate: "{{ value_json.orientation }}",
 			DeviceClass:   "enum",
 			Options:       []string{"portrait", "landscape", "reverse_portrait", "reverse_landscape", "unknown"},
 			Icon:          "mdi:screen-rotation",
+		}); err != nil {
+			return nil, err
 		}
 	}
 
 	if enabled[SensorStepCounter] {
-		stepTopic := cfg.StateTopic("step_counter")
-		cmps["steps"] = component{
-			Platform:          "sensor",
+		stepTopic := cfg.StateTopic(PlatformSensor, "step_counter")
+		if err := add(PlatformSensor, "steps", entityPayload{
 			Name:              "Step Counter",
-			UniqueID:          uid("steps"),
 			StateTopic:        stepTopic,
 			ValueTemplate:     "{{ value_json.steps }}",
 			StateClass:        "total_increasing",
 			UnitOfMeasurement: "steps",
 			Icon:              "mdi:walk",
+		}); err != nil {
+			return nil, err
 		}
-		cmps["step_time"] = component{
-			Platform:          "sensor",
+		if err := add(PlatformSensor, "step_time", entityPayload{
 			Name:              "Step Counter Duration",
-			UniqueID:          uid("step_time"),
 			StateTopic:        stepTopic,
 			ValueTemplate:     "{{ value_json.time_ms }}",
 			DeviceClass:       "duration",
 			StateClass:        "total_increasing",
 			UnitOfMeasurement: "ms",
 			EntityCategory:    "diagnostic",
+		}); err != nil {
+			return nil, err
 		}
 	}
 
 	if enabled[SensorHeading] {
-		cmps["heading"] = component{
-			Platform:                  "sensor",
+		if err := add(PlatformSensor, "heading", entityPayload{
 			Name:                      "Heading",
-			UniqueID:                  uid("heading"),
-			StateTopic:                cfg.StateTopic("heading"),
+			StateTopic:                cfg.StateTopic(PlatformSensor, "heading"),
 			ValueTemplate:             "{{ value_json.heading }}",
 			StateClass:                "measurement",
 			UnitOfMeasurement:         "°",
 			Icon:                      "mdi:compass",
 			SuggestedDisplayPrecision: intPtr(1),
+		}); err != nil {
+			return nil, err
 		}
 	}
 
 	if enabled[SensorEuler] {
-		eulerTopic := cfg.StateTopic("euler")
+		eulerTopic := cfg.StateTopic(PlatformSensor, "euler")
 		for _, axis := range []struct {
 			key, name, field string
 		}{
@@ -496,22 +515,22 @@ func BuildDeviceDiscoveryPayload(cfg DeviceConfig, enabled map[string]bool) ([]b
 			{"euler_pitch", "Euler Pitch", "pitch"},
 			{"euler_yaw", "Euler Yaw", "yaw"},
 		} {
-			cmps[axis.key] = component{
-				Platform:                  "sensor",
+			if err := add(PlatformSensor, axis.key, entityPayload{
 				Name:                      axis.name,
-				UniqueID:                  uid(axis.key),
 				StateTopic:                eulerTopic,
 				ValueTemplate:             fmt.Sprintf("{{ value_json.%s }}", axis.field),
 				StateClass:                "measurement",
 				UnitOfMeasurement:         "°",
 				Icon:                      "mdi:axis-arrow",
 				SuggestedDisplayPrecision: intPtr(2),
+			}); err != nil {
+				return nil, err
 			}
 		}
 	}
 
 	if enabled[SensorGravity] {
-		gravTopic := cfg.StateTopic("gravity")
+		gravTopic := cfg.StateTopic(PlatformSensor, "gravity")
 		for _, axis := range []struct {
 			key, name, field string
 		}{
@@ -519,22 +538,22 @@ func BuildDeviceDiscoveryPayload(cfg DeviceConfig, enabled map[string]bool) ([]b
 			{"gravity_y", "Gravity Y", "y"},
 			{"gravity_z", "Gravity Z", "z"},
 		} {
-			cmps[axis.key] = component{
-				Platform:                  "sensor",
+			if err := add(PlatformSensor, axis.key, entityPayload{
 				Name:                      axis.name,
-				UniqueID:                  uid(axis.key),
 				StateTopic:                gravTopic,
 				ValueTemplate:             fmt.Sprintf("{{ value_json.%s }}", axis.field),
 				StateClass:                "measurement",
 				UnitOfMeasurement:         "m/s²",
 				Icon:                      "mdi:earth",
 				SuggestedDisplayPrecision: intPtr(3),
+			}); err != nil {
+				return nil, err
 			}
 		}
 	}
 
 	if enabled[SensorRawMotion] {
-		rawTopic := cfg.StateTopic("raw")
+		rawTopic := cfg.StateTopic(PlatformSensor, "raw")
 		for _, item := range []struct {
 			key, name, field, unit, icon string
 			precision                    int
@@ -549,22 +568,22 @@ func BuildDeviceDiscoveryPayload(cfg DeviceConfig, enabled map[string]bool) ([]b
 			{"compass_y", "Compass Y", "compass_y", "µT", "mdi:magnet", 2},
 			{"compass_z", "Compass Z", "compass_z", "µT", "mdi:magnet", 2},
 		} {
-			cmps[item.key] = component{
-				Platform:                  "sensor",
+			if err := add(PlatformSensor, item.key, entityPayload{
 				Name:                      item.name,
-				UniqueID:                  uid(item.key),
 				StateTopic:                rawTopic,
 				ValueTemplate:             fmt.Sprintf("{{ value_json.%s }}", item.field),
 				StateClass:                "measurement",
 				UnitOfMeasurement:         item.unit,
 				Icon:                      item.icon,
 				SuggestedDisplayPrecision: intPtr(item.precision),
+			}); err != nil {
+				return nil, err
 			}
 		}
 	}
 
 	if enabled[SensorQuaternion] {
-		quatTopic := cfg.StateTopic("quaternion")
+		quatTopic := cfg.StateTopic(PlatformSensor, "quaternion")
 		for _, axis := range []struct {
 			key, name, field string
 		}{
@@ -573,75 +592,66 @@ func BuildDeviceDiscoveryPayload(cfg DeviceConfig, enabled map[string]bool) ([]b
 			{"quaternion_y", "Quaternion Y", "y"},
 			{"quaternion_z", "Quaternion Z", "z"},
 		} {
-			cmps[axis.key] = component{
-				Platform:                  "sensor",
+			if err := add(PlatformSensor, axis.key, entityPayload{
 				Name:                      axis.name,
-				UniqueID:                  uid(axis.key),
 				StateTopic:                quatTopic,
 				ValueTemplate:             fmt.Sprintf("{{ value_json.%s }}", axis.field),
 				StateClass:                "measurement",
 				EntityCategory:            "diagnostic",
 				Icon:                      "mdi:rotate-orbit",
 				SuggestedDisplayPrecision: intPtr(4),
+			}); err != nil {
+				return nil, err
 			}
 		}
 	}
 
 	if enabled[SensorRotationMatrix] {
-		rotTopic := cfg.StateTopic("rotation_matrix")
-		cmps["rotation_matrix"] = component{
-			Platform:            "sensor",
+		rotTopic := cfg.StateTopic(PlatformSensor, "rotation_matrix")
+		if err := add(PlatformSensor, "rotation_matrix", entityPayload{
 			Name:                "Rotation Matrix",
-			UniqueID:            uid("rotation_matrix"),
 			StateTopic:          rotTopic,
 			ValueTemplate:       "{{ value_json.summary }}",
 			JSONAttributesTopic: rotTopic,
 			EntityCategory:      "diagnostic",
 			Icon:                "mdi:matrix",
+		}); err != nil {
+			return nil, err
 		}
 	}
 
 	// --- Sound Service ---
 	if enabled[SensorSpeakerStatus] {
-		cmps["speaker_status"] = component{
-			Platform:       "sensor",
+		if err := add(PlatformSensor, "speaker_status", entityPayload{
 			Name:           "Speaker Status",
-			UniqueID:       uid("speaker_status"),
-			StateTopic:     cfg.StateTopic("speaker_status"),
+			StateTopic:     cfg.StateTopic(PlatformSensor, "speaker_status"),
 			ValueTemplate:  "{{ value_json.status }}",
 			DeviceClass:    "enum",
 			Options:        []string{"finished", "buffer_warning", "buffer_ready", "packet_disregarded", "invalid_command", "unknown"},
 			EntityCategory: "diagnostic",
 			Icon:           "mdi:speaker",
+		}); err != nil {
+			return nil, err
 		}
 	}
 
 	if enabled[SensorMicrophone] {
-		cmps["microphone_level"] = component{
-			Platform:                  "sensor",
+		if err := add(PlatformSensor, "microphone_level", entityPayload{
 			Name:                      "Microphone Activity",
-			UniqueID:                  uid("microphone_level"),
-			StateTopic:                cfg.StateTopic("microphone"),
+			StateTopic:                cfg.StateTopic(PlatformSensor, "microphone"),
 			ValueTemplate:             "{{ value_json.level }}",
 			StateClass:                "measurement",
 			UnitOfMeasurement:         "%",
 			Icon:                      "mdi:microphone",
 			SuggestedDisplayPrecision: intPtr(1),
+		}); err != nil {
+			return nil, err
 		}
 	}
 
-	payload := deviceDiscoveryPayload{
-		Device: dev,
-		Origin: originBlock{
-			Name:       AppName,
-			SWVersion:  AppVersion,
-			SupportURL: AppURL,
-		},
-		AvailabilityTopic:   cfg.AvailabilityTopic(),
-		PayloadAvailable:    PayloadOnline,
-		PayloadNotAvailable: PayloadOffline,
-		Components:          cmps,
-	}
+	sort.Slice(msgs, func(i, j int) bool {
+		return msgs[i].Topic < msgs[j].Topic
+	})
 
-	return json.Marshal(payload)
+	return msgs, nil
 }

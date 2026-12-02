@@ -39,7 +39,7 @@ func TestParseSensorSelection(t *testing.T) {
 	}
 }
 
-func TestBuildDeviceDiscoveryPayload(t *testing.T) {
+func TestBuildEntityDiscoveryMessages(t *testing.T) {
 	enabled, err := ParseSensorSelection("all")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -47,7 +47,7 @@ func TestBuildDeviceDiscoveryPayload(t *testing.T) {
 
 	cfg := DeviceConfig{
 		DiscoveryPrefix: "homeassistant",
-		TopicPrefix:     "go-thingy",
+		TopicPrefix:     "homeassistant",
 		DeviceName:      "Living Room Thingy",
 		SuggestedArea:   "Living Room",
 		MAC:             "aabbccddeeff",
@@ -55,86 +55,87 @@ func TestBuildDeviceDiscoveryPayload(t *testing.T) {
 		FirmwareVersion: "2.2.0",
 	}
 
-	if got := cfg.DiscoveryTopic(); got != "homeassistant/device/thingy_aabbccddeeff/config" {
-		t.Fatalf("discovery topic: got %q", got)
-	}
-	if got := cfg.AvailabilityTopic(); got != "go-thingy/thingy_aabbccddeeff/availability" {
+	if got := cfg.AvailabilityTopic(); got != "homeassistant/sensor/thingy_aabbccddeeff/availability" {
 		t.Fatalf("availability topic: got %q", got)
 	}
+	if got := cfg.StateTopic(PlatformSensor, "temperature"); got != "homeassistant/sensor/thingy_aabbccddeeff/temperature/state" {
+		t.Fatalf("state topic: got %q", got)
+	}
+	if got := cfg.StateTopic(PlatformBinarySensor, "button"); got != "homeassistant/binary_sensor/thingy_aabbccddeeff/button/state" {
+		t.Fatalf("button state topic: got %q", got)
+	}
 
-	raw, err := BuildDeviceDiscoveryPayload(cfg, enabled)
+	msgs, err := BuildEntityDiscoveryMessages(cfg, enabled)
 	if err != nil {
-		t.Fatalf("BuildDeviceDiscoveryPayload failed: %v", err)
+		t.Fatalf("BuildEntityDiscoveryMessages failed: %v", err)
 	}
 
-	// Ensure deprecated object_id is never emitted (removed in HA 2026.4).
-	if strings.Contains(string(raw), `"object_id"`) {
-		t.Fatal("discovery payload must not contain deprecated object_id")
+	byTopic := make(map[string]map[string]any, len(msgs))
+	for _, m := range msgs {
+		if strings.Contains(m.Topic, "/device/") {
+			t.Fatalf("must not use device discovery topic: %s", m.Topic)
+		}
+		if strings.Contains(string(m.Payload), `"object_id"`) {
+			t.Fatalf("payload for %s must not contain deprecated object_id", m.Topic)
+		}
+		var parsed map[string]any
+		if err := json.Unmarshal(m.Payload, &parsed); err != nil {
+			t.Fatalf("invalid JSON for %s: %v", m.Topic, err)
+		}
+		byTopic[m.Topic] = parsed
 	}
 
-	var parsed map[string]any
-	if err := json.Unmarshal(raw, &parsed); err != nil {
-		t.Fatalf("invalid JSON: %v", err)
-	}
-
-	if parsed["avty_t"] != "go-thingy/thingy_aabbccddeeff/availability" {
-		t.Fatalf("unexpected avty_t: %v", parsed["avty_t"])
-	}
-	if parsed["pl_avail"] != "online" || parsed["pl_not_avail"] != "offline" {
-		t.Fatalf("unexpected availability payloads: %v / %v", parsed["pl_avail"], parsed["pl_not_avail"])
-	}
-
-	dev, ok := parsed["dev"].(map[string]any)
+	// Verify TVOC entity on regular homeassistant/sensor/.../config topic
+	tvocTopic := "homeassistant/sensor/thingy_aabbccddeeff/tvoc/config"
+	tvoc, ok := byTopic[tvocTopic]
 	if !ok {
-		t.Fatal("missing dev block")
+		t.Fatalf("missing %s", tvocTopic)
+	}
+	if tvoc["device_class"] != "volatile_organic_compounds_parts" ||
+		tvoc["unit_of_measurement"] != "ppb" ||
+		tvoc["value_template"] != "{{ value_json.tvoc }}" ||
+		tvoc["state_topic"] != "homeassistant/sensor/thingy_aabbccddeeff/gas/state" {
+		t.Fatalf("unexpected tvoc config: %+v", tvoc)
+	}
+
+	// Verify device metadata (model: Thingy:52, model_id, manufacturer, suggested_area)
+	dev, ok := tvoc["device"].(map[string]any)
+	if !ok {
+		t.Fatal("missing device block")
 	}
 	if dev["manufacturer"] != "Nordic Semiconductor" ||
 		dev["model"] != "Thingy:52" ||
 		dev["model_id"] != "PCA20020" ||
 		dev["sw_version"] != "2.2.0" ||
 		dev["suggested_area"] != "Living Room" {
-		t.Fatalf("unexpected dev metadata: %+v", dev)
+		t.Fatalf("unexpected device metadata: %+v", dev)
 	}
 
-	origin, ok := parsed["o"].(map[string]any)
+	// Verify origin block
+	origin, ok := tvoc["origin"].(map[string]any)
 	if !ok || origin["name"] != AppName {
 		t.Fatalf("missing or invalid origin block: %+v", origin)
 	}
 
-	cmps, ok := parsed["cmps"].(map[string]any)
-	if !ok {
-		t.Fatal("missing cmps block")
-	}
-
-	// Check key sensors & HA 2025/2026 schema compliance
-	tvoc, ok := cmps["tvoc"].(map[string]any)
-	if !ok {
-		t.Fatal("missing tvoc component")
-	}
-	if tvoc["dev_cla"] != "volatile_organic_compounds_parts" || tvoc["unit_of_meas"] != "ppb" || tvoc["val_tpl"] != "{{ value_json.tvoc }}" {
-		t.Fatalf("unexpected tvoc config: %+v", tvoc)
-	}
-
-	pressure, ok := cmps["pressure"].(map[string]any)
-	if !ok || pressure["dev_cla"] != "atmospheric_pressure" || pressure["stat_cla"] != "measurement" {
+	// Verify pressure
+	pressTopic := "homeassistant/sensor/thingy_aabbccddeeff/pressure/config"
+	pressure, ok := byTopic[pressTopic]
+	if !ok || pressure["device_class"] != "atmospheric_pressure" || pressure["state_class"] != "measurement" {
 		t.Fatalf("unexpected pressure config: %+v", pressure)
 	}
 
-	btn, ok := cmps["button"].(map[string]any)
-	if !ok || btn["p"] != "binary_sensor" || btn["pl_on"] != "ON" || btn["pl_off"] != "OFF" {
+	// Verify button on regular homeassistant/binary_sensor/.../config topic
+	btnTopic := "homeassistant/binary_sensor/thingy_aabbccddeeff/button/config"
+	btn, ok := byTopic[btnTopic]
+	if !ok || btn["payload_on"] != "ON" || btn["payload_off"] != "OFF" || btn["state_topic"] != "homeassistant/binary_sensor/thingy_aabbccddeeff/button/state" {
 		t.Fatalf("unexpected button config: %+v", btn)
 	}
 
-	steps, ok := cmps["steps"].(map[string]any)
-	if !ok || steps["stat_cla"] != "total_increasing" {
-		t.Fatalf("unexpected steps config: %+v", steps)
-	}
-
-	// Verify all expected components exist
-	expectedKeys := []string{
+	// Verify all expected entity topics exist
+	expectedSensorKeys := []string{
 		"temperature", "pressure", "humidity", "eco2", "tvoc",
 		"color_red", "color_green", "color_blue", "color_clear",
-		"battery", "button",
+		"battery",
 		"tap_direction", "tap_count", "orientation", "steps", "step_time",
 		"heading", "euler_roll", "euler_pitch", "euler_yaw",
 		"gravity_x", "gravity_y", "gravity_z",
@@ -145,9 +146,13 @@ func TestBuildDeviceDiscoveryPayload(t *testing.T) {
 		"rotation_matrix",
 		"speaker_status", "microphone_level",
 	}
-	for _, k := range expectedKeys {
-		if _, exists := cmps[k]; !exists {
-			t.Errorf("expected component %q missing from cmps", k)
+	for _, k := range expectedSensorKeys {
+		topic := cfg.EntityDiscoveryTopic(PlatformSensor, k)
+		if _, exists := byTopic[topic]; !exists {
+			t.Errorf("expected sensor discovery topic %q missing", topic)
 		}
+	}
+	if _, exists := byTopic[btnTopic]; !exists {
+		t.Errorf("expected binary_sensor discovery topic %q missing", btnTopic)
 	}
 }

@@ -1,6 +1,6 @@
 # Go Thingy
 
-A plug-and-play Go application, Home Assistant Add-on, and library to interact with **Nordic Thingy:52** devices over Bluetooth LE. It automatically discovers nearby Thingy:52 devices, reads all sensor data, and publishes it to Home Assistant using **MQTT Device-Based Discovery** (Home Assistant 2025/2026+).
+A plug-and-play Go application, Home Assistant Add-on, and library to interact with **Nordic Thingy:52** devices over Bluetooth LE. It automatically discovers nearby Thingy:52 devices, reads all sensor data, and publishes it to Home Assistant using standard `homeassistant/sensor/...` and `homeassistant/binary_sensor/...` MQTT topics.
 
 ## Plug-and-Play Quick Start
 
@@ -50,7 +50,7 @@ Every CLI flag can also be configured via its corresponding environment variable
 | `--mqtt-pass` | `MQTT_PASS` | `""` | MQTT password. |
 | `--client-id` | `MQTT_CLIENT_ID` | `"go-thingy-<node_id>"` | MQTT client ID. |
 | `--discovery-prefix` | `HA_DISCOVERY_PREFIX` | `"homeassistant"` | Home Assistant MQTT discovery prefix. |
-| `--topic-prefix` | `MQTT_TOPIC_PREFIX` | `"go-thingy"` | Base MQTT topic prefix for state and availability. |
+| `--topic-prefix` | `MQTT_TOPIC_PREFIX` | `"homeassistant"` | Base MQTT topic prefix for state and availability. |
 | `--ha-status-topic` | `HA_STATUS_TOPIC` | `"homeassistant/status"` | Home Assistant birth topic for automatic discovery re-publishing. |
 | `--sensors` | `THINGY_SENSORS` | `"all"` | Comma-separated sensor groups (`all`, `environment`, `battery`, `ui`, `motion`, `sound`) or individual names; prefix with `-` to exclude. |
 | `--min-interval` | `THINGY_MIN_INTERVAL` | `"1s"` | Minimum publish interval for high-frequency motion/sound sensors. Instant events (button, tap, orientation) are never throttled. |
@@ -61,14 +61,15 @@ Every CLI flag can also be configured via its corresponding environment variable
 
 ## Home Assistant Integration
 
-`go-thingy` uses Home Assistant's **Device-Based MQTT Discovery** (`<discovery_prefix>/device/<node_id>/config`) with:
+`go-thingy` uses regular Home Assistant per-entity MQTT topics instead of the `homeassistant/device/...` discovery format:
 
-- Explicit device metadata: `manufacturer: "Nordic Semiconductor"`, `model: "Thingy:52"`, `model_id: "PCA20020"`, `sw_version`, `connections`, and optional `suggested_area`.
-- Single retained device discovery payload (`dev`, `o`, `cmps`, `avty_t`) — no deprecated `object_id` keys.
+- Entity config topics: `homeassistant/sensor/<node_id>/<entity>/config` and `homeassistant/binary_sensor/<node_id>/button/config`
+- Entity state topics: `homeassistant/sensor/<node_id>/<sensor>/state` and `homeassistant/binary_sensor/<node_id>/button/state`
+- Availability topic: `homeassistant/sensor/<node_id>/availability`
+- Explicit device metadata on each entity: `manufacturer: "Nordic Semiconductor"`, `model: "Thingy:52"`, `model_id: "PCA20020"`, `sw_version`, `connections`, and optional `suggested_area` (no deprecated `object_id` keys).
 - MQTT Last Will and Testament (LWT), online/offline availability tracking, and retained sensor states.
-- Automatic discovery re-publishing when Home Assistant restarts (`homeassistant/status` birth message).
+- Automatic config re-publishing when Home Assistant restarts (`homeassistant/status` birth message).
 - Long-Term Statistics (`state_class: measurement` / `total_increasing`) and modern `device_class` definitions (`atmospheric_pressure`, `volatile_organic_compounds_parts`, `enum`, `battery`, etc.).
-- Dedicated per-characteristic state topics so Home Assistant never logs missing-key template warnings.
 
 ## Library Usage
 
