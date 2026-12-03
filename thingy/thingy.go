@@ -2,6 +2,7 @@ package thingy
 
 import (
 	"context"
+	"encoding/binary"
 	"fmt"
 	"log"
 	"strings"
@@ -404,6 +405,36 @@ func (t *Thingy) BatteryDisable() error {
 }
 
 // --- Environment Service ---
+
+// EnsureEnvironmentConfig reads the Thingy:52 Environment Configuration characteristic
+// and ensures temperature, pressure, and humidity notification intervals are non-zero (default 2000ms).
+func (t *Thingy) EnsureEnvironmentConfig() error {
+	c, err := t.getCharacteristic(TES_UUID, TES_CONF_UUID)
+	if err != nil {
+		return err
+	}
+	data, err := t.cln.ReadCharacteristic(c)
+	if err != nil {
+		return err
+	}
+	if len(data) < 6 {
+		return fmt.Errorf("environment config too short: %d bytes", len(data))
+	}
+	updated := make([]byte, len(data))
+	copy(updated, data)
+	changed := false
+	// Bytes 0-1: temp_interval_ms, 2-3: press_interval_ms, 4-5: humid_interval_ms
+	for _, offset := range []int{0, 2, 4} {
+		if binary.LittleEndian.Uint16(updated[offset:offset+2]) == 0 {
+			binary.LittleEndian.PutUint16(updated[offset:offset+2], 2000)
+			changed = true
+		}
+	}
+	if !changed {
+		return nil
+	}
+	return t.cln.WriteCharacteristic(c, updated, false)
+}
 
 func (t *Thingy) onTempNotif(data []byte) {
 	v, err := ParseTemperature(data)

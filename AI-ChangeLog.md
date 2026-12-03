@@ -157,3 +157,11 @@ All notable changes made to modernize `go-thingy` for full Nordic Thingy:52 sens
   - Updated all sensor state topics to `homeassistant/sensor/<device>/<sensor>/state` and button state topic to `homeassistant/binary_sensor/<device>/button/state` (still publishing plain raw values with no JSON).
   - Updated every `/config` payload's `state_topic` to match the `/state` suffix.
   - Updated unit tests in `ha/discovery_test.go`.
+
+## [2.6.1] - 2026-12-03
+
+### Fixed
+- **Initial `/state` Values for Event-Driven Sensors (`main.go`)**:
+  - Published initial `/state` values on connect for `tap_direction` (`unknown`), `tap_count` (`0`), `orientation` (`unknown`), `steps` (`0`), `step_time` (`0`), and `speaker_status` (`finished`) so their MQTT `/state` topics and Home Assistant entities are populated immediately instead of waiting for a physical tap/step/rotation event.
+- **Environment Service Interval Check (`thingy/thingy.go`, `main.go`)**:
+  - Added `EnsureEnvironmentConfig()` to read `TES_CONF_UUID` (`ef680206-...`) on connect and ensure temperature, pressure, and humidity notification intervals are non-zero (defaulting to `2000ms` if `0`), guaranteeing temperature and humidity notifications fire reliably.

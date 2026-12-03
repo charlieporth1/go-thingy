@@ -231,6 +231,11 @@ func enableSensors(t *thingy.Thingy, requested map[string]bool) map[string]bool 
 	}
 
 	// Environment Service
+	if requested[ha.SensorTemperature] || requested[ha.SensorPressure] || requested[ha.SensorHumidity] {
+		if err := t.EnsureEnvironmentConfig(); err != nil {
+			log.Printf("warning: failed to verify environment config: %v", err)
+		}
+	}
 	tryEnable(ha.SensorTemperature, t.TemperatureEnable)
 	tryEnable(ha.SensorPressure, t.PressureEnable)
 	tryEnable(ha.SensorHumidity, t.HumidityEnable)
@@ -272,7 +277,7 @@ func runSession(ctx context.Context, t *thingy.Thingy, mqttClient mqtt.Client, c
 		publishPlain(mqttClient, cfg.StateTopic(ha.PlatformBinarySensor, key), retain, value)
 	}
 
-	// Publish initial readings where readable.
+	// Publish initial readings/defaults so HA entities and MQTT /state topics are populated immediately on startup.
 	if enabled[ha.SensorBattery] {
 		if level, err := t.ReadBatteryLevel(); err == nil {
 			pubSensor("battery", strconv.FormatUint(uint64(level), 10))
@@ -280,6 +285,20 @@ func runSession(ctx context.Context, t *thingy.Thingy, mqttClient mqtt.Client, c
 	}
 	if enabled[ha.SensorButton] {
 		pubBinary("button", "OFF")
+	}
+	if enabled[ha.SensorTap] {
+		pubSensor("tap_direction", "unknown")
+		pubSensor("tap_count", "0")
+	}
+	if enabled[ha.SensorOrientation] {
+		pubSensor("orientation", "unknown")
+	}
+	if enabled[ha.SensorStepCounter] {
+		pubSensor("steps", "0")
+		pubSensor("step_time", "0")
+	}
+	if enabled[ha.SensorSpeakerStatus] {
+		pubSensor("speaker_status", "finished")
 	}
 
 	for {
