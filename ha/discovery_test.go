@@ -54,13 +54,13 @@ func TestDeviceTopicsAndConfigs(t *testing.T) {
 		FirmwareVersion: "2.2.0",
 	}
 
-	if got := cfg.Topic(PlatformSensor, "temperature"); got != "homeassistant/sensor/Office/temperature" {
+	if got := cfg.StateTopic(PlatformSensor, "temperature"); got != "homeassistant/sensor/Office/temperature/state" {
 		t.Fatalf("state topic: got %q", got)
 	}
 	if got := cfg.ConfigTopic(PlatformSensor, "temperature"); got != "homeassistant/sensor/Office/temperature/config" {
 		t.Fatalf("config topic: got %q", got)
 	}
-	if got := cfg.Topic(PlatformBinarySensor, "button"); got != "homeassistant/binary_sensor/Office/button" {
+	if got := cfg.StateTopic(PlatformBinarySensor, "button"); got != "homeassistant/binary_sensor/Office/button/state" {
 		t.Fatalf("button state topic: got %q", got)
 	}
 	if got := cfg.ConfigTopic(PlatformBinarySensor, "button"); got != "homeassistant/binary_sensor/Office/button/config" {
@@ -100,8 +100,22 @@ func TestDeviceTopicsAndConfigs(t *testing.T) {
 	if !ok {
 		t.Fatal("missing temperature /config")
 	}
-	if tempCfg["state_topic"] != "homeassistant/sensor/Office/temperature" {
-		t.Fatalf("unexpected temperature state_topic: %v", tempCfg["state_topic"])
+	if tempCfg["state_topic"] != "homeassistant/sensor/Office/temperature/state" ||
+		tempCfg["device_class"] != "temperature" ||
+		tempCfg["state_class"] != "measurement" ||
+		tempCfg["unit_of_measurement"] != "°C" {
+		t.Fatalf("unexpected temperature config: %+v", tempCfg)
+	}
+
+	humidCfg, ok := byTopic["homeassistant/sensor/Office/humidity/config"]
+	if !ok {
+		t.Fatal("missing humidity /config")
+	}
+	if humidCfg["state_topic"] != "homeassistant/sensor/Office/humidity/state" ||
+		humidCfg["device_class"] != "humidity" ||
+		humidCfg["state_class"] != "measurement" ||
+		humidCfg["unit_of_measurement"] != "%" {
+		t.Fatalf("unexpected humidity config: %+v", humidCfg)
 	}
 
 	dev, ok := tempCfg["device"].(map[string]any)
@@ -110,7 +124,7 @@ func TestDeviceTopicsAndConfigs(t *testing.T) {
 	}
 
 	btnCfg, ok := byTopic["homeassistant/binary_sensor/Office/button/config"]
-	if !ok || btnCfg["state_topic"] != "homeassistant/binary_sensor/Office/button" {
+	if !ok || btnCfg["state_topic"] != "homeassistant/binary_sensor/Office/button/state" {
 		t.Fatalf("unexpected button config: %+v", btnCfg)
 	}
 }

@@ -266,10 +266,10 @@ func runSession(ctx context.Context, t *thingy.Thingy, mqttClient mqtt.Client, c
 	retain := *retainState
 
 	pubSensor := func(key, value string) {
-		publishPlain(mqttClient, cfg.Topic(ha.PlatformSensor, key), retain, value)
+		publishPlain(mqttClient, cfg.StateTopic(ha.PlatformSensor, key), retain, value)
 	}
 	pubBinary := func(key, value string) {
-		publishPlain(mqttClient, cfg.Topic(ha.PlatformBinarySensor, key), retain, value)
+		publishPlain(mqttClient, cfg.StateTopic(ha.PlatformBinarySensor, key), retain, value)
 	}
 
 	// Publish initial readings where readable.

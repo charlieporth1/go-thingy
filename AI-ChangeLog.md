@@ -149,3 +149,11 @@ All notable changes made to modernize `go-thingy` for full Nordic Thingy:52 sens
   - Each `/config` points `state_topic` directly at the plain raw-value topic (`homeassistant/sensor/<device>/<sensor>` / `homeassistant/binary_sensor/<device>/button`) with no `value_template` and no JSON on state topics.
   - Restored `--area` (`THINGY_AREA`) and `--ha-status-topic` (`HA_STATUS_TOPIC`, default `homeassistant/status`) to automatically re-publish `/config` topics when Home Assistant restarts.
   - Updated `ha/discovery_test.go`, `README.md`, and `addon/config.yaml` (`2.5.0`).
+
+## [2.6.0] - 2026-12-03
+
+### Changed
+- **Added `/state` Suffix to All Sensor & Binary Sensor State Topics (`ha/discovery.go`, `main.go`)**:
+  - Updated all sensor state topics to `homeassistant/sensor/<device>/<sensor>/state` and button state topic to `homeassistant/binary_sensor/<device>/button/state` (still publishing plain raw values with no JSON).
+  - Updated every `/config` payload's `state_topic` to match the `/state` suffix.
+  - Updated unit tests in `ha/discovery_test.go`.

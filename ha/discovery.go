@@ -9,7 +9,7 @@ import (
 
 const (
 	AppName       = "go-thingy"
-	AppVersion    = "2.5.0"
+	AppVersion    = "2.6.0"
 	AppURL        = "https://github.com/matst80/go-thingy"
 	DeviceModel   = "Thingy:52"
 	DeviceModelID = "PCA20020"
@@ -203,11 +203,18 @@ func (c DeviceConfig) DeviceSlug() string {
 	return c.NodeID()
 }
 
-// Topic returns the raw-value MQTT state topic for a sensor or binary_sensor:
+// Topic returns the base MQTT topic for a sensor or binary_sensor:
 // <topic_prefix>/<platform>/<device_slug>/<sensor>
 // Example: homeassistant/sensor/Office/temperature
 func (c DeviceConfig) Topic(platform, sensor string) string {
 	return fmt.Sprintf("%s/%s/%s/%s", c.topicPrefix(), platform, c.DeviceSlug(), SanitizeID(sensor))
+}
+
+// StateTopic returns the raw-value MQTT /state topic for a sensor or binary_sensor:
+// <topic_prefix>/<platform>/<device_slug>/<sensor>/state
+// Example: homeassistant/sensor/Office/temperature/state
+func (c DeviceConfig) StateTopic(platform, sensor string) string {
+	return c.Topic(platform, sensor) + "/state"
 }
 
 // ConfigTopic returns the Home Assistant MQTT discovery /config topic for an entity:
@@ -315,7 +322,7 @@ func BuildEntityDiscoveryMessages(cfg DeviceConfig, enabled map[string]bool) ([]
 	var msgs []DiscoveryMessage
 	add := func(platform, key string, p entityPayload) error {
 		p.UniqueID = uid(key)
-		p.StateTopic = cfg.Topic(platform, key)
+		p.StateTopic = cfg.StateTopic(platform, key)
 		p.AvailabilityTopic = availTopic
 		p.PayloadAvailable = PayloadOnline
 		p.PayloadNotAvailable = PayloadOffline
