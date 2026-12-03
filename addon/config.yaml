@@ -1,7 +1,7 @@
 name: "Go Thingy:52"
-version: "2.4.0"
+version: "2.5.0"
 slug: "go_thingy"
-description: "Plug-and-play Nordic Thingy:52 BLE sensor bridge publishing raw values to homeassistant/* MQTT topics"
+description: "Plug-and-play Nordic Thingy:52 BLE sensor bridge for Home Assistant (homeassistant/* with /config + raw values)"
 url: "https://github.com/matst80/go-thingy"
 arch:
   - amd64

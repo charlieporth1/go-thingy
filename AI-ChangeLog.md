@@ -140,3 +140,12 @@ All notable changes made to modernize `go-thingy` for full Nordic Thingy:52 sens
   - Updated unit tests to validate direct `homeassistant/sensor/<device>/<sensor>` and `homeassistant/binary_sensor/<device>/button` topics.
   - Updated `README.md` with the full raw-value topic table and a ready-to-paste Home Assistant `configuration.yaml` example.
   - Updated add-on manifest (`2.4.0`), `docker-compose.yml`, and `systemd` service environment variables.
+
+## [2.5.0] - 2026-12-03
+
+### Added
+- **Re-added Per-Entity `/config` Topics for Plug-and-Play Home Assistant Auto-Discovery (`ha/discovery.go`, `main.go`)**:
+  - Publishes retained `/config` messages on `homeassistant/sensor/<device>/<sensor>/config` and `homeassistant/binary_sensor/<device>/button/config` for every enabled Thingy:52 sensor.
+  - Each `/config` points `state_topic` directly at the plain raw-value topic (`homeassistant/sensor/<device>/<sensor>` / `homeassistant/binary_sensor/<device>/button`) with no `value_template` and no JSON on state topics.
+  - Restored `--area` (`THINGY_AREA`) and `--ha-status-topic` (`HA_STATUS_TOPIC`, default `homeassistant/status`) to automatically re-publish `/config` topics when Home Assistant restarts.
+  - Updated `ha/discovery_test.go`, `README.md`, and `addon/config.yaml` (`2.5.0`).

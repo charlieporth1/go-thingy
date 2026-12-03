@@ -57,11 +57,13 @@ func defaultMQTTBroker() string {
 
 var (
 	deviceName     = flag.String("name", envString("THINGY_NAME", ""), "name filter of remote Thingy:52 BLE peripheral (empty = auto-discover any Thingy:52)")
+	suggestedArea  = flag.String("area", envString("THINGY_AREA", ""), "optional Home Assistant area name (e.g. Office, Living Room)")
 	mqttBroker     = flag.String("mqtt", defaultMQTTBroker(), "address of the MQTT broker (or set MQTT_BROKER / MQTT_HOST + MQTT_PORT)")
 	mqttUser       = flag.String("mqtt-user", envString("MQTT_USER", ""), "MQTT username (or set MQTT_USER)")
 	mqttPass       = flag.String("mqtt-pass", envString("MQTT_PASS", ""), "MQTT password (or set MQTT_PASS)")
 	clientID       = flag.String("client-id", envString("MQTT_CLIENT_ID", ""), "MQTT client ID (defaults to go-thingy-<node_id>)")
 	topicPrefix    = flag.String("topic-prefix", envString("MQTT_TOPIC_PREFIX", "homeassistant"), "base MQTT topic prefix (default: homeassistant)")
+	haStatusTopic  = flag.String("ha-status-topic", envString("HA_STATUS_TOPIC", "homeassistant/status"), "Home Assistant birth/LWT topic for /config re-publishing")
 	sensorsFlag    = flag.String("sensors", envString("THINGY_SENSORS", "all"), "comma-separated sensors or groups to enable (all, environment, battery, ui, motion, sound, or individual names; prefix with - to exclude)")
 	minInterval    = flag.Duration("min-interval", envDuration("THINGY_MIN_INTERVAL", time.Second), "minimum publish interval for high-frequency motion and sound sensors")
 	retainState    = flag.Bool("retain-state", envBool("THINGY_RETAIN_STATE", true), "retain MQTT sensor values on the broker")
@@ -71,15 +73,17 @@ var (
 )
 
 type bridgeState struct {
-	mu     sync.RWMutex
-	cfg    ha.DeviceConfig
-	online bool
+	mu            sync.RWMutex
+	cfg           ha.DeviceConfig
+	discoveryMsgs []ha.DiscoveryMessage
+	online        bool
 }
 
-func (b *bridgeState) setConfig(cfg ha.DeviceConfig) {
+func (b *bridgeState) setConfig(cfg ha.DeviceConfig, msgs []ha.DiscoveryMessage) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.cfg = cfg
+	b.discoveryMsgs = msgs
 }
 
 func (b *bridgeState) setOnline(online bool) {
@@ -91,8 +95,17 @@ func (b *bridgeState) setOnline(online bool) {
 func (b *bridgeState) publishStatus(client mqtt.Client) {
 	b.mu.RLock()
 	cfg := b.cfg
+	msgs := b.discoveryMsgs
 	online := b.online
 	b.mu.RUnlock()
+
+	for _, m := range msgs {
+		token := client.Publish(m.Topic, 1, true, m.Payload)
+		token.Wait()
+		if token.Error() != nil {
+			log.Printf("failed to publish HA config to %s: %v", m.Topic, token.Error())
+		}
+	}
 
 	avail := ha.PayloadOffline
 	if online {
@@ -162,6 +175,18 @@ func connectMQTT(cfg ha.DeviceConfig, state *bridgeState) (mqtt.Client, error) {
 
 	opts.SetOnConnectHandler(func(c mqtt.Client) {
 		log.Printf("connected to MQTT broker %s", *mqttBroker)
+		if *haStatusTopic != "" {
+			tok := c.Subscribe(*haStatusTopic, 1, func(cl mqtt.Client, msg mqtt.Message) {
+				if string(msg.Payload()) == ha.PayloadOnline {
+					log.Printf("Home Assistant birth message received on %s; re-publishing /config topics", *haStatusTopic)
+					state.publishStatus(cl)
+				}
+			})
+			tok.Wait()
+			if tok.Error() != nil {
+				log.Printf("failed to subscribe to %s: %v", *haStatusTopic, tok.Error())
+			}
+		}
 		state.publishStatus(c)
 	})
 
@@ -491,7 +516,9 @@ func main() {
 		cfg := ha.DeviceConfig{
 			TopicPrefix:     *topicPrefix,
 			DeviceName:      resolvedName,
+			SuggestedArea:   *suggestedArea,
 			MAC:             t.MAC(),
+			FormattedMAC:    t.FormattedMAC(),
 			FirmwareVersion: fwStr,
 		}
 
@@ -502,7 +529,13 @@ func main() {
 			log.Printf("enabled %d sensor characteristics on Thingy:52 %q", len(enabled), resolvedName)
 		}
 
-		state.setConfig(cfg)
+		msgs, err := ha.BuildEntityDiscoveryMessages(cfg, enabled)
+		if err != nil {
+			t.Disconnect()
+			log.Fatalf("failed to build Home Assistant /config messages: %v", err)
+		}
+
+		state.setConfig(cfg, msgs)
 		state.setOnline(true)
 
 		if mqttClient == nil {

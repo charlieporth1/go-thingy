@@ -1,6 +1,6 @@
 # Go Thingy
 
-A plug-and-play Go application, Home Assistant Add-on, and library to interact with **Nordic Thingy:52** devices over Bluetooth LE. It automatically discovers nearby Thingy:52 devices, reads all sensor data, and publishes plain raw values directly to `homeassistant/sensor/<device>/<sensor>` and `homeassistant/binary_sensor/<device>/button` MQTT topics (no `/config` topics, no JSON payloads).
+A plug-and-play Go application, Home Assistant Add-on, and library to interact with **Nordic Thingy:52** devices over Bluetooth LE. It automatically discovers nearby Thingy:52 devices, registers every sensor on `homeassistant/<platform>/<device>/<sensor>/config`, and publishes plain raw values directly to `homeassistant/<platform>/<device>/<sensor>`.
 
 ## Quick Start
 

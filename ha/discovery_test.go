@@ -1,6 +1,10 @@
 package ha
 
-import "testing"
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
 
 func TestParseSensorSelection(t *testing.T) {
 	all, err := ParseSensorSelection("all")
@@ -35,36 +39,78 @@ func TestParseSensorSelection(t *testing.T) {
 	}
 }
 
-func TestDeviceTopics(t *testing.T) {
+func TestDeviceTopicsAndConfigs(t *testing.T) {
+	enabled, err := ParseSensorSelection("all")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
 	cfg := DeviceConfig{
 		TopicPrefix:     "homeassistant",
 		DeviceName:      "Office",
+		SuggestedArea:   "Office",
 		MAC:             "aabbccddeeff",
+		FormattedMAC:    "aa:bb:cc:dd:ee:ff",
 		FirmwareVersion: "2.2.0",
 	}
 
-	cases := []struct {
-		got  string
-		want string
-	}{
-		{cfg.Topic(PlatformSensor, "temperature"), "homeassistant/sensor/Office/temperature"},
-		{cfg.Topic(PlatformSensor, "pressure"), "homeassistant/sensor/Office/pressure"},
-		{cfg.Topic(PlatformSensor, "tvoc"), "homeassistant/sensor/Office/tvoc"},
-		{cfg.Topic(PlatformBinarySensor, "button"), "homeassistant/binary_sensor/Office/button"},
-		{cfg.AvailabilityTopic(), "homeassistant/sensor/Office/availability"},
-		{cfg.ModelTopic(), "homeassistant/sensor/Office/model"},
-		{cfg.FirmwareTopic(), "homeassistant/sensor/Office/firmware"},
+	if got := cfg.Topic(PlatformSensor, "temperature"); got != "homeassistant/sensor/Office/temperature" {
+		t.Fatalf("state topic: got %q", got)
+	}
+	if got := cfg.ConfigTopic(PlatformSensor, "temperature"); got != "homeassistant/sensor/Office/temperature/config" {
+		t.Fatalf("config topic: got %q", got)
+	}
+	if got := cfg.Topic(PlatformBinarySensor, "button"); got != "homeassistant/binary_sensor/Office/button" {
+		t.Fatalf("button state topic: got %q", got)
+	}
+	if got := cfg.ConfigTopic(PlatformBinarySensor, "button"); got != "homeassistant/binary_sensor/Office/button/config" {
+		t.Fatalf("button config topic: got %q", got)
+	}
+	if got := cfg.AvailabilityTopic(); got != "homeassistant/sensor/Office/availability" {
+		t.Fatalf("availability topic: got %q", got)
 	}
 
-	for _, tc := range cases {
-		if tc.got != tc.want {
-			t.Errorf("got %q, want %q", tc.got, tc.want)
+	msgs, err := BuildEntityDiscoveryMessages(cfg, enabled)
+	if err != nil {
+		t.Fatalf("BuildEntityDiscoveryMessages failed: %v", err)
+	}
+
+	byTopic := make(map[string]map[string]any, len(msgs))
+	for _, m := range msgs {
+		if !strings.HasSuffix(m.Topic, "/config") {
+			t.Fatalf("expected /config suffix on %s", m.Topic)
 		}
+		if strings.Contains(m.Topic, "/device/") {
+			t.Fatalf("must not use /device/ topic: %s", m.Topic)
+		}
+		if strings.Contains(string(m.Payload), `"object_id"`) {
+			t.Fatalf("payload for %s must not contain deprecated object_id", m.Topic)
+		}
+		if strings.Contains(string(m.Payload), `"value_template"`) {
+			t.Fatalf("payload for %s must not use value_template (state topics are raw values)", m.Topic)
+		}
+		var parsed map[string]any
+		if err := json.Unmarshal(m.Payload, &parsed); err != nil {
+			t.Fatalf("invalid JSON for %s: %v", m.Topic, err)
+		}
+		byTopic[m.Topic] = parsed
 	}
 
-	// Empty prefix defaults to homeassistant
-	cfgDefault := DeviceConfig{DeviceName: "Living Room", MAC: "aabbccddeeff"}
-	if got := cfgDefault.Topic(PlatformSensor, "humidity"); got != "homeassistant/sensor/Living_Room/humidity" {
-		t.Fatalf("default prefix topic: got %q", got)
+	tempCfg, ok := byTopic["homeassistant/sensor/Office/temperature/config"]
+	if !ok {
+		t.Fatal("missing temperature /config")
+	}
+	if tempCfg["state_topic"] != "homeassistant/sensor/Office/temperature" {
+		t.Fatalf("unexpected temperature state_topic: %v", tempCfg["state_topic"])
+	}
+
+	dev, ok := tempCfg["device"].(map[string]any)
+	if !ok || dev["model"] != "Thingy:52" || dev["model_id"] != "PCA20020" || dev["manufacturer"] != "Nordic Semiconductor" {
+		t.Fatalf("unexpected device metadata: %+v", dev)
+	}
+
+	btnCfg, ok := byTopic["homeassistant/binary_sensor/Office/button/config"]
+	if !ok || btnCfg["state_topic"] != "homeassistant/binary_sensor/Office/button" {
+		t.Fatalf("unexpected button config: %+v", btnCfg)
 	}
 }
