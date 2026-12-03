@@ -407,7 +407,7 @@ func (t *Thingy) BatteryDisable() error {
 // --- Environment Service ---
 
 // EnsureEnvironmentConfig reads the Thingy:52 Environment Configuration characteristic
-// and ensures temperature, pressure, and humidity notification intervals are non-zero (default 2000ms).
+// and ensures temperature, pressure, and humidity notification intervals are within 100..10000ms (default 2000ms).
 func (t *Thingy) EnsureEnvironmentConfig() error {
 	c, err := t.getCharacteristic(TES_UUID, TES_CONF_UUID)
 	if err != nil {
@@ -422,17 +422,29 @@ func (t *Thingy) EnsureEnvironmentConfig() error {
 	}
 	updated := make([]byte, len(data))
 	copy(updated, data)
+
+	tempMs := binary.LittleEndian.Uint16(updated[0:2])
+	pressMs := binary.LittleEndian.Uint16(updated[2:4])
+	humidMs := binary.LittleEndian.Uint16(updated[4:6])
+	log.Printf("thingy: TES_CONF intervals: temp=%dms press=%dms humid=%dms", tempMs, pressMs, humidMs)
+
 	changed := false
-	// Bytes 0-1: temp_interval_ms, 2-3: press_interval_ms, 4-5: humid_interval_ms
-	for _, offset := range []int{0, 2, 4} {
-		if binary.LittleEndian.Uint16(updated[offset:offset+2]) == 0 {
-			binary.LittleEndian.PutUint16(updated[offset:offset+2], 2000)
-			changed = true
-		}
+	if tempMs < 100 || tempMs > 10000 {
+		binary.LittleEndian.PutUint16(updated[0:2], 2000)
+		changed = true
+	}
+	if pressMs < 50 || pressMs > 10000 {
+		binary.LittleEndian.PutUint16(updated[2:4], 2000)
+		changed = true
+	}
+	if humidMs < 100 || humidMs > 10000 {
+		binary.LittleEndian.PutUint16(updated[4:6], 2000)
+		changed = true
 	}
 	if !changed {
 		return nil
 	}
+	log.Printf("thingy: updating TES_CONF intervals to 2000ms for out-of-range environment sensors")
 	return t.cln.WriteCharacteristic(c, updated, false)
 }
 

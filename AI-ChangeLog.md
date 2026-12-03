@@ -165,3 +165,12 @@ All notable changes made to modernize `go-thingy` for full Nordic Thingy:52 sens
   - Published initial `/state` values on connect for `tap_direction` (`unknown`), `tap_count` (`0`), `orientation` (`unknown`), `steps` (`0`), `step_time` (`0`), and `speaker_status` (`finished`) so their MQTT `/state` topics and Home Assistant entities are populated immediately instead of waiting for a physical tap/step/rotation event.
 - **Environment Service Interval Check (`thingy/thingy.go`, `main.go`)**:
   - Added `EnsureEnvironmentConfig()` to read `TES_CONF_UUID` (`ef680206-...`) on connect and ensure temperature, pressure, and humidity notification intervals are non-zero (defaulting to `2000ms` if `0`), guaranteeing temperature and humidity notifications fire reliably.
+
+## [2.6.2] - 2026-12-03
+
+### Fixed
+- **Stale Device Discovery Conflict (`main.go`)**:
+  - Automatically clears any legacy retained `<topic_prefix>/device/<node_id>/config` topic on connect so Home Assistant does not experience duplicate `unique_id` conflicts with the per-entity `/config` topics.
+- **BLE CCCD Pacing & Environment Interval Enforcement (`thingy/thingy.go`, `main.go`)**:
+  - Added a `50ms` pacing delay between BLE characteristic subscriptions in `enableSensors()` to prevent nRF52832 SoftDevice GATT congestion when subscribing to all sensors.
+  - Updated `EnsureEnvironmentConfig()` to log current `TES_CONF` intervals and clamp out-of-range/slow temperature, pressure, and humidity intervals (`< 100ms` or `> 10000ms`) to `2000ms`.

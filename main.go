@@ -99,6 +99,12 @@ func (b *bridgeState) publishStatus(client mqtt.Client) {
 	online := b.online
 	b.mu.RUnlock()
 
+	// Clear any legacy retained device-level discovery topic that could conflict with per-entity unique_ids.
+	legacyDeviceTopic := fmt.Sprintf("%s/device/%s/config", strings.Trim(cfg.TopicPrefix, "/"), cfg.NodeID())
+	if legacyDeviceTopic != "/device//config" {
+		client.Publish(legacyDeviceTopic, 1, true, "")
+	}
+
 	for _, m := range msgs {
 		token := client.Publish(m.Topic, 1, true, m.Payload)
 		token.Wait()
@@ -228,6 +234,9 @@ func enableSensors(t *thingy.Thingy, requested map[string]bool) map[string]bool 
 			return
 		}
 		enabled[key] = true
+		// Small pacing delay between BLE CCCD writes prevents nRF52832 SoftDevice
+		// from dropping concurrent sensor timer starts (e.g. HTS221 temp/humidity).
+		time.Sleep(50 * time.Millisecond)
 	}
 
 	// Environment Service
